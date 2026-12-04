@@ -637,7 +637,7 @@ struct GenerateImageInputOptions: ParsableArguments {
   @Option(
     name: .customLong("control-video"),
     help:
-      "LTX-2.3 IC-LoRA guide video (e.g. a pose skeleton), read from its first frame at the clip's frame rate. Load the IC-LoRA itself in --config-json loras. Needs a first-frame --image.")
+      "LTX-2.3 IC-LoRA guide video (e.g. a pose skeleton), read from its first frame at the clip's frame rate. Load the IC-LoRA itself in --config-json loras. With a first-frame --image, the guide follows it; without --image, the guide is the only reference (IC-LoRAs that re-render a whole clip, such as CrossView).")
   var controlVideo: String?
 
   @Option(
@@ -4901,9 +4901,10 @@ extension DrawThingsCLI {
       let isLTXAudioToVideo = imageInput.audio != nil && modelSpecification.version == .ltx2_3
       if isLTXAudioToVideo {
         // LTX encodes the audio with its audio-video VAE, already in the required files.
-        guard canvasIndex != nil else {
+        // Without a first frame, an IC-LoRA guide video (--control-video) carries the picture.
+        guard canvasIndex != nil || imageInput.controlVideo != nil else {
           throw ValidationError(
-            "LTX-2.3 audio-to-video needs a first-frame --image with the aspect ratio of the output.")
+            "LTX-2.3 audio-to-video needs a first-frame --image with the aspect ratio of the output (or a --control-video).")
         }
       } else if imageInput.audio != nil {
         guard let defaultEncoder = ModelZoo.audioEncoderForModel(modelSpecification.file) else {
@@ -5227,9 +5228,19 @@ extension DrawThingsCLI {
       if let audio {
         hints.append((.audio, [(audio as AnyTensor, Float(1))]))
       }
+      // Without --image, the guide is the only reference (IC-LoRAs that re-render a whole clip,
+      // such as CrossView): no first frame pins the picture. See LTXGuideSettings.
+      LTXGuideSettings.withoutFirstFrame = false
+      defer {
+        LTXGuideSettings.withoutFirstFrame = false
+      }
       if let controlVideoPath = imageInput.controlVideo {
-        guard modelSpecification.version == .ltx2_3, canvasIndex != nil else {
-          throw ValidationError("--control-video needs LTX-2.3 and a first-frame --image.")
+        guard modelSpecification.version == .ltx2_3 else {
+          throw ValidationError("--control-video needs LTX-2.3.")
+        }
+        if canvasIndex == nil {
+          LTXGuideSettings.withoutFirstFrame = true
+          context.print("Control video without a first frame: the guide is the only reference.")
         }
         let downscale = max(1, imageInput.controlDownscale)
         let baseWidth =

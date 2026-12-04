@@ -4926,10 +4926,14 @@ extension LocalImageGenerator {
       let ltxReferenceAudios = ltxAudioReference.map { [$0] } ?? []
       // LTX-2.3 IC-LoRA guide (pose video): a multi-frame pose hint, [frames, height, width, 3], at
       // the first-pass size divided by the LoRA's reference downscale factor. Encoded with the
-      // video VAE and passed after the first-frame reference; the transformer appends its tokens
-      // to the video tokens at the zero timestep. First pass only, as in Lightricks' workflows.
+      // video VAE and passed after the first-frame reference (or alone, without a first frame:
+      // LTXGuideSettings.withoutFirstFrame); the transformer appends its tokens to the video tokens
+      // at the zero timestep. First pass only, as in Lightricks' workflows.
       var ltxGuideReferences = [DynamicGraph.Tensor<FloatType>]()
-      if modelVersion == .ltx2_3, !firstPassImageCond.1.isEmpty, let pose = poses.first?.0,
+      if modelVersion == .ltx2_3,
+        LTXGuideSettings.withoutFirstFrame
+          ? firstPassImageCond.1.isEmpty : !firstPassImageCond.1.isEmpty,
+        let pose = poses.first?.0,
         pose.shape.count == 4, pose.shape[0] > 1
       {
         let encoded = firstStage.encode(
