@@ -690,7 +690,7 @@ struct GenerateOutputOptions: ParsableArguments {
     help: ArgumentHelp(
       "Rename the output with the generation details and its duration.",
       discussion:
-        "With --output folder/label.png, writes folder/YYYYMMDD-HHMM_label_<model>[_lora-<name><weight>]_<width>x<height>[_<frames>f]_<steps>et_seed<seed>_<duration>.png, where the duration includes model loading (for example 2m17, or 1h05m03)."
+        "With --output folder/label.png, writes folder/YYYYMMDD-HHMM_label_<model>[_lora-<name><weight>]_<width>x<height>[_<frames>f]_<steps>et_seed<seed>_<duration>.png, where the duration includes model loading (for example 2m17, or 1h05m03). A PNG also gets the prompt and settings in a \"parameters\" iTXt chunk."
     ))
   var stamp: Bool = false
 
@@ -3185,7 +3185,8 @@ private func authenticateCloudRequest(
 /// _<steps>et_seed<seed>_<duration>.<ext> in the same folder (--stamp). The date is the start of the
 /// generation and the duration includes model loading. A file that cannot be moved keeps its name.
 private func stampedOutputPaths(
-  _ paths: [String], configuration: GenerationConfiguration, totalDuration: TimeInterval
+  _ paths: [String], configuration: GenerationConfiguration, totalDuration: TimeInterval,
+  prompt: String, negativePrompt: String
 ) -> [String] {
   let formatter = DateFormatter()
   formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -3236,6 +3237,12 @@ private func stampedOutputPaths(
       name += "." + fileExtension
     }
     let destination = url.deletingLastPathComponent().appendingPathComponent(name).path
+    if fileExtension.lowercased() == "png" {
+      embedGenerationParameters(
+        inPNGAt: path,
+        text: generationParametersText(
+          prompt: prompt, negativePrompt: negativePrompt, configuration: configuration))
+    }
     do {
       try FileManager.default.moveItem(atPath: path, toPath: destination)
       renamed.append(destination)
@@ -3244,6 +3251,91 @@ private func stampedOutputPaths(
     }
   }
   return renamed
+}
+
+/// The prompt and settings of a generation, in the "parameters" layout that A1111 and ComfyUI image
+/// viewers read: the prompt, then "Negative prompt: …" if any, then one line of settings.
+private func generationParametersText(
+  prompt: String, negativePrompt: String, configuration: GenerationConfiguration
+) -> String {
+  var lines = [prompt.trimmingCharacters(in: .whitespacesAndNewlines)]
+  let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+  if !negative.isEmpty {
+    lines.append("Negative prompt: \(negative)")
+  }
+  var settings = [
+    "Steps: \(configuration.steps)",
+    "Sampler: \(configuration.sampler)",
+    "CFG scale: \(String(format: "%g", configuration.guidanceScale))",
+    "Seed: \(configuration.seed)",
+    "Size: \(Int(configuration.startWidth) * 64)x\(Int(configuration.startHeight) * 64)",
+  ]
+  if let model = configuration.model {
+    settings.append("Model: \(model)")
+  }
+  settings.append("Shift: \(String(format: "%g", configuration.shift))")
+  settings.append("Strength: \(String(format: "%g", configuration.strength))")
+  let loras = configuration.loras.compactMap { lora -> String? in
+    guard let file = lora.file else { return nil }
+    return "\(file):\(String(format: "%g", lora.weight))"
+  }
+  if !loras.isEmpty {
+    settings.append("LoRAs: \(loras.joined(separator: " "))")
+  }
+  settings.append("Generator: draw-things-cli")
+  lines.append(settings.joined(separator: ", "))
+  return lines.joined(separator: "\n")
+}
+
+/// Adds an uncompressed iTXt chunk with the keyword "parameters" before IEND (--stamp). The image data
+/// is not touched. A file that is not a readable PNG is left as it is.
+private func embedGenerationParameters(inPNGAt path: String, text: String) {
+  guard var data = FileManager.default.contents(atPath: path), data.count > 12,
+    data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+  else { return }
+  // Find the IEND chunk by walking the chunks, not by searching the bytes.
+  var offset = 8
+  var iendOffset: Int? = nil
+  while offset + 12 <= data.count {
+    let length =
+      Int(data[offset]) << 24 | Int(data[offset + 1]) << 16 | Int(data[offset + 2]) << 8
+      | Int(data[offset + 3])
+    if data[(offset + 4)..<(offset + 8)] == Data("IEND".utf8) {
+      iendOffset = offset
+      break
+    }
+    offset += 12 + length
+  }
+  guard let iend = iendOffset else { return }
+  // iTXt: keyword, NUL, compression flag 0, compression method 0, empty language tag, NUL,
+  // empty translated keyword, NUL, UTF-8 text.
+  var body = Data("iTXt".utf8)
+  body.append(Data("parameters".utf8))
+  body.append(contentsOf: [0, 0, 0, 0, 0])
+  body.append(Data(text.utf8))
+  let length = UInt32(body.count - 4)
+  var chunk = Data([
+    UInt8(length >> 24), UInt8((length >> 16) & 0xFF), UInt8((length >> 8) & 0xFF),
+    UInt8(length & 0xFF),
+  ])
+  chunk.append(body)
+  let crc = pngCRC32(body)
+  chunk.append(contentsOf: [
+    UInt8(crc >> 24), UInt8((crc >> 16) & 0xFF), UInt8((crc >> 8) & 0xFF), UInt8(crc & 0xFF),
+  ])
+  data.insert(contentsOf: chunk, at: iend)
+  try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+}
+
+private func pngCRC32(_ bytes: Data) -> UInt32 {
+  var crc: UInt32 = 0xFFFF_FFFF
+  for byte in bytes {
+    crc ^= UInt32(byte)
+    for _ in 0..<8 {
+      crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+    }
+  }
+  return crc ^ 0xFFFF_FFFF
 }
 
 private func formatDurationForCLI(_ duration: TimeInterval) -> String {
@@ -4909,7 +5001,8 @@ extension DrawThingsCLI {
           writesOutputFile && output.stamp
           ? stampedOutputPaths(
             result.outputPaths, configuration: configuration,
-            totalDuration: result.timing.totalGenerationDuration)
+            totalDuration: result.timing.totalGenerationDuration,
+            prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt)
           : result.outputPaths
         if writesOutputFile {
           for path in writtenPaths {
@@ -5185,7 +5278,8 @@ extension DrawThingsCLI {
         writesOutputFile && output.stamp
         ? stampedOutputPaths(
           result.outputPaths, configuration: configuration,
-          totalDuration: result.timing.totalGenerationDuration)
+          totalDuration: result.timing.totalGenerationDuration,
+          prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt)
         : result.outputPaths
       if writesOutputFile {
         for path in writtenPaths {
