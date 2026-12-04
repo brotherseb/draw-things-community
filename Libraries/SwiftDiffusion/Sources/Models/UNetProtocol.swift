@@ -502,6 +502,10 @@ public func UNetExtractConditions<FloatType: TensorNumeric & BinaryFloatingPoint
     // zero-timestep row (the last one), while the video keeps the current step.
     let freezesAudio = referenceAudioCount > 0
     let batchSize = isCfgEnabled ? batchSize / 2 : batchSize
+    // IC-LoRA guide without a first frame (LTXGuideSettings.withoutFirstFrame): the guide is the
+    // only reference image. Every frame keeps the current step, and the transformer block
+    // modulations get one more row, the zero-timestep row, which only the guide tokens read.
+    let guideWithoutFirstFrame = tokenModulation && LTXGuideSettings.withoutFirstFrame
     return conditions.enumerated().map {
       let outputIndex = $0.0 - 3 - offset
       guard outputIndex >= 0, outputIndex < 48 * 32 + 4 else {
@@ -521,9 +525,12 @@ public func UNetExtractConditions<FloatType: TensorNumeric & BinaryFloatingPoint
         guard isVideoTokenModulation else {
           return zeroTimestepRow
         }
+        // The extra guide row (see above) goes to the block modulations only, not to the final
+        // scale and shift (32, 33), which see the video tokens alone.
+        let rows = guideWithoutFirstFrame && modulationIndex < 32 ? batchSize + 1 : batchSize
         var modulation = graph.variable(
-          .GPU(0), .HWC(batchSize, shape[1], shape[2]), of: Float.self)
-        for i in 0..<batchSize {
+          .GPU(0), .HWC(rows, shape[1], shape[2]), of: Float.self)
+        for i in 0..<rows {
           modulation[i..<(i + 1), 0..<shape[1], 0..<shape[2]] = zeroTimestepRow
         }
         return modulation
@@ -531,6 +538,20 @@ public func UNetExtractConditions<FloatType: TensorNumeric & BinaryFloatingPoint
       guard isVideoTokenModulation else {
         return DynamicGraph.Tensor<Float>($0.1)[index..<(index + 1), 0..<shape[1], 0..<shape[2]]
           .copied()
+      }
+      if guideWithoutFirstFrame {
+        let rows = modulationIndex < 32 ? batchSize + 1 : batchSize
+        var modulation = graph.variable(.GPU(0), .HWC(rows, shape[1], shape[2]), of: Float.self)
+        for i in 0..<batchSize {
+          modulation[i..<(i + 1), 0..<shape[1], 0..<shape[2]] = DynamicGraph.Tensor<Float>($0.1)[
+            index..<(index + 1), 0..<shape[1], 0..<shape[2]
+          ].contiguous()
+        }
+        if rows > batchSize {
+          modulation[batchSize..<rows, 0..<shape[1], 0..<shape[2]] = DynamicGraph.Tensor<Float>(
+            $0.1)[(shape[0] - 1)..<shape[0], 0..<shape[1], 0..<shape[2]].contiguous()
+        }
+        return modulation
       }
       var modulation = graph.variable(.GPU(0), .HWC(batchSize, shape[1], shape[2]), of: Float.self)
       modulation[0..<1, 0..<shape[1], 0..<shape[2]] = DynamicGraph.Tensor<Float>($0.1)[
@@ -3942,8 +3963,11 @@ extension UNetFromNNC {
         0..<batchSize, startHeight..<shape[1], 0..<startWidth, 0..<shape[3]
       ].contiguous().reshaped(.HWC(1, audioFrames, shape[3]))
       let restInputs = Array(inputs[(inputs.count - 1545)...])
-      // IC-LoRA guide latent: the second reference, after the first frame.
-      let guideInputs: [DynamicGraph.AnyTensor] = referenceImageCount > 1 ? [inputs[2]] : []
+      // IC-LoRA guide latent: the second reference, after the first frame (the only one without a
+      // first frame, LTXGuideSettings.withoutFirstFrame).
+      let guideIndex = LTXGuideSettings.withoutFirstFrame ? 0 : 1
+      let guideInputs: [DynamicGraph.AnyTensor] =
+        referenceImageCount > guideIndex ? [inputs[1 + guideIndex]] : []
       guard isCfgEnabled else {
         unet.compile(inputs: [videoInput, audioInput] + guideInputs + restInputs)
         return
@@ -5561,9 +5585,12 @@ extension UNetFromNNC {
       return Functional.concat(axis: 0, etUncond, etCond)
     case .ltx2_3:
       let graph = firstInput.graph
-      // IC-LoRA guide latent: the second reference, after the first frame.
+      // IC-LoRA guide latent: the second reference, after the first frame (the only one without a
+      // first frame, LTXGuideSettings.withoutFirstFrame).
+      let ltxGuideIndex = LTXGuideSettings.withoutFirstFrame ? 0 : 1
       let ltxGuideInputs: [DynamicGraph.AnyTensor] =
-        referenceImageCount > 1 ? [restInputs[1]] : []
+        referenceImageCount > ltxGuideIndex ? [restInputs[ltxGuideIndex]] : []
+      let hasFirstFrame = referenceImageCount > 0 && !LTXGuideSettings.withoutFirstFrame
       var shape = firstInput.shape
       if isCfgEnabled {
         shape[0] = shape[0] / 2
@@ -5581,7 +5608,7 @@ extension UNetFromNNC {
         if referenceAudioCount > 0 {
           audioInput = LTX2FrozenAudioInput(audioInput, reference: restInputs[referenceImageCount])
         }
-        if referenceImageCount > 0 {
+        if hasFirstFrame {
           let firstFrame = DynamicGraph.Tensor<FloatType>(restInputs[0])
           let firstFrameShape = firstFrame.shape
           videoInput[
@@ -5619,7 +5646,7 @@ extension UNetFromNNC {
         audioInputUncond = LTX2FrozenAudioInput(
           audioInputUncond, reference: restInputs[referenceImageCount])
       }
-      if referenceImageCount > 0 {
+      if hasFirstFrame {
         let firstFrame = DynamicGraph.Tensor<FloatType>(restInputs[0])
         let firstFrameShape = firstFrame.shape
         videoInputUncond[
@@ -5670,7 +5697,7 @@ extension UNetFromNNC {
         audioInputCond = LTX2FrozenAudioInput(
           audioInputCond, reference: restInputs[referenceImageCount])
       }
-      if referenceImageCount > 0 {
+      if hasFirstFrame {
         let firstFrame = DynamicGraph.Tensor<FloatType>(restInputs[0])
         let firstFrameShape = firstFrame.shape
         videoInputCond[

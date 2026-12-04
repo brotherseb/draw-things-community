@@ -3812,10 +3812,12 @@ extension UNetFixedEncoder {
         LTX2VideoAudioRotaryPositionEmbedding(
           time: batchSize, height: h, width: w, audioTime: (batchSize - 1) * 8 + 1,
           channels: (4096, 2048), numberOfHeads: 32)
-      // IC-LoRA guide (second reference, [frames, height, width, 128] on a grid `h / height` times
-      // smaller): its tokens follow the video tokens, so their embeddings follow too.
-      if referenceImages.count > 1 {
-        let guideShape = referenceImages[1].shape
+      // IC-LoRA guide (second reference, or the only one without a first frame, see
+      // LTXGuideSettings; [frames, height, width, 128] on a grid `h / height` times smaller): its
+      // tokens follow the video tokens, so their embeddings follow too.
+      let guideIndex = LTXGuideSettings.withoutFirstFrame ? 0 : 1
+      if referenceImages.count > guideIndex {
+        let guideShape = referenceImages[guideIndex].shape
         let (guideRotary, guideRotaryVideoToAudio) = LTX2GuideRotaryPositionEmbedding(
           time: guideShape[0], height: guideShape[1], width: guideShape[2],
           scale: max(1, h / guideShape[1]), channels: (4096, 2048), numberOfHeads: 32)

@@ -13,6 +13,16 @@ public enum LTXSecondPassSettings {
   public static var modelFile: String? = nil
 }
 
+/// LTX-2.3 IC-LoRA guide without a first-frame reference (e.g. CrossView, which re-renders a whole
+/// clip from another camera angle: a first frame from the source would pin the source angle). The
+/// guide is then the only reference image: every video frame keeps the current timestep, and the
+/// per-frame modulations get one extra row, the zero-timestep row, read by the guide tokens alone.
+/// Set by the CLI for one generation (--control-video without --image); false: the guide follows a
+/// first-frame reference, whose zero-timestep row (row 0) the guide tokens share.
+public enum LTXGuideSettings {
+  public static var withoutFirstFrame = false
+}
+
 /// LTX-2 / LTX-2.3 manual sigma schedules, as the reference ComfyUI workflows set them (ManualSigmas):
 /// the distilled checkpoint is trained for its own schedule, which the shift-based schedules do not
 /// reproduce. `firstPass` replaces the schedule of a generation with `count - 1` steps; `secondPass`
@@ -560,6 +570,7 @@ private func FeedForward(hiddenSize: Int, intermediateSize: Int, name: String) -
 
 private func LTX2TransformerBlock(
   prefix: String, k: (Int, Int), h: Int, b: Int, t: Int, time: Int, hw: Int, guideTokens: Int,
+  guideModulationRow: Int,
   a: Int, tokenModulation: Bool, KV: Bool, usesFlashAttention: FlashAttentionLevel,
   useGatedAttention: Bool,
   textCrossAttentionAdaLN: Bool
@@ -580,8 +591,9 @@ private func LTX2TransformerBlock(
   // Video tokens, then the IC-LoRA guide tokens (if any), which stay at the zero timestep.
   let n = time * hw + guideTokens
   precondition(guideTokens == 0 || tokenModulation, "IC-LoRA guide tokens need per-frame modulation.")
-  // Per-frame modulation of the video tokens. Guide tokens use row 0, the zero-timestep row of the
-  // first-frame reference.
+  // Per-frame modulation of the video tokens. Guide tokens use row `guideModulationRow`: row 0, the
+  // zero-timestep row of the first-frame reference, or row `time`, an extra zero-timestep row when
+  // there is no first frame (LTXGuideSettings.withoutFirstFrame).
   func frameModulated(_ x: Model.IO, _ scale: Model.IO, _ shift: Model.IO?) -> Model.IO {
     let c = k.0 * h
     // One alias level: an alias of a strided alias trips the symbolic graph's bounds check.
@@ -589,17 +601,25 @@ private func LTX2TransformerBlock(
       guideTokens > 0
       ? x.reshaped([time, hw, c], offset: [0, 0, 0], strides: [hw * c, c, 1])
       : x.reshaped([time, hw, c])
-    var videoOut = video .* scale
+    // With an extra guide row, the video frames read the first `time` rows only.
+    func videoRows(_ m: Model.IO) -> Model.IO {
+      guideModulationRow > 0
+        ? m.reshaped([time, 1, c], offset: [0, 0, 0], strides: [c, c, 1]) : m
+    }
+    var videoOut = video .* videoRows(scale)
     if let shift = shift {
-      videoOut = videoOut + shift
+      videoOut = videoOut + videoRows(shift)
     }
     videoOut = videoOut.reshaped([1, time * hw, c])
     guard guideTokens > 0 else { return videoOut }
     let guide = x.reshaped(
       [1, guideTokens, c], offset: [0, time * hw, 0], strides: [n * c, c, 1])
-    var guideOut = guide .* scale.reshaped([1, 1, c], offset: [0, 0, 0], strides: [c, c, 1])
+    var guideOut =
+      guide .* scale.reshaped([1, 1, c], offset: [guideModulationRow, 0, 0], strides: [c, c, 1])
     if let shift = shift {
-      guideOut = guideOut + shift.reshaped([1, 1, c], offset: [0, 0, 0], strides: [c, c, 1])
+      guideOut =
+        guideOut
+        + shift.reshaped([1, 1, c], offset: [guideModulationRow, 0, 0], strides: [c, c, 1])
     }
     return Functional.concat(axis: 1, videoOut, guideOut)
   }
@@ -848,6 +868,8 @@ public func LTX2(
   // appended after the video tokens.
   let g: Input? = guide == nil ? nil : Input()
   let guideTokens = guide.map { $0.time * $0.h * $0.w } ?? 0
+  // Guide without a first frame: the guide reads an extra zero-timestep row after the video frames.
+  let guideModulationRow = guideTokens > 0 && LTXGuideSettings.withoutFirstFrame ? time : 0
   if let g = g {
     let guideOut = xEmbedder(g).reshaped(.HWC(1, guideTokens, channels.0)).to(.Float32)
     out = Functional.concat(axis: 1, out, guideOut)
@@ -863,7 +885,8 @@ public func LTX2(
   for i in 0..<layers {
     let (mapper, block) = LTX2TransformerBlock(
       prefix: "transformer_blocks.\(i)", k: (channels.0 / 32, channels.1 / 32), h: 32, b: 1,
-      t: textLength, time: time, hw: hw, guideTokens: guideTokens, a: audioFrames,
+      t: textLength, time: time, hw: hw, guideTokens: guideTokens,
+      guideModulationRow: guideModulationRow, a: audioFrames,
       tokenModulation: tokenModulation, KV: KV,
       usesFlashAttention: usesFlashAttention, useGatedAttention: useGatedAttention,
       textCrossAttentionAdaLN: textCrossAttentionAdaLN)
@@ -1760,6 +1783,7 @@ private func LoRAFeedForward(
 
 private func LoRALTX2TransformerBlock(
   prefix: String, k: (Int, Int), h: Int, b: Int, t: Int, time: Int, hw: Int, guideTokens: Int,
+  guideModulationRow: Int,
   a: Int, tokenModulation: Bool, layerIndex: Int, KV: Bool, usesFlashAttention: FlashAttentionLevel,
   useGatedAttention: Bool,
   textCrossAttentionAdaLN: Bool, configuration: LoRANetworkConfiguration
@@ -1780,8 +1804,9 @@ private func LoRALTX2TransformerBlock(
   // Video tokens, then the IC-LoRA guide tokens (if any), which stay at the zero timestep.
   let n = time * hw + guideTokens
   precondition(guideTokens == 0 || tokenModulation, "IC-LoRA guide tokens need per-frame modulation.")
-  // Per-frame modulation of the video tokens. Guide tokens use row 0, the zero-timestep row of the
-  // first-frame reference.
+  // Per-frame modulation of the video tokens. Guide tokens use row `guideModulationRow`: row 0, the
+  // zero-timestep row of the first-frame reference, or row `time`, an extra zero-timestep row when
+  // there is no first frame (LTXGuideSettings.withoutFirstFrame).
   func frameModulated(_ x: Model.IO, _ scale: Model.IO, _ shift: Model.IO?) -> Model.IO {
     let c = k.0 * h
     // One alias level: an alias of a strided alias trips the symbolic graph's bounds check.
@@ -1789,17 +1814,25 @@ private func LoRALTX2TransformerBlock(
       guideTokens > 0
       ? x.reshaped([time, hw, c], offset: [0, 0, 0], strides: [hw * c, c, 1])
       : x.reshaped([time, hw, c])
-    var videoOut = video .* scale
+    // With an extra guide row, the video frames read the first `time` rows only.
+    func videoRows(_ m: Model.IO) -> Model.IO {
+      guideModulationRow > 0
+        ? m.reshaped([time, 1, c], offset: [0, 0, 0], strides: [c, c, 1]) : m
+    }
+    var videoOut = video .* videoRows(scale)
     if let shift = shift {
-      videoOut = videoOut + shift
+      videoOut = videoOut + videoRows(shift)
     }
     videoOut = videoOut.reshaped([1, time * hw, c])
     guard guideTokens > 0 else { return videoOut }
     let guide = x.reshaped(
       [1, guideTokens, c], offset: [0, time * hw, 0], strides: [n * c, c, 1])
-    var guideOut = guide .* scale.reshaped([1, 1, c], offset: [0, 0, 0], strides: [c, c, 1])
+    var guideOut =
+      guide .* scale.reshaped([1, 1, c], offset: [guideModulationRow, 0, 0], strides: [c, c, 1])
     if let shift = shift {
-      guideOut = guideOut + shift.reshaped([1, 1, c], offset: [0, 0, 0], strides: [c, c, 1])
+      guideOut =
+        guideOut
+        + shift.reshaped([1, 1, c], offset: [guideModulationRow, 0, 0], strides: [c, c, 1])
     }
     return Functional.concat(axis: 1, videoOut, guideOut)
   }
@@ -2060,6 +2093,8 @@ public func LoRALTX2(
   // appended after the video tokens.
   let g: Input? = guide == nil ? nil : Input()
   let guideTokens = guide.map { $0.time * $0.h * $0.w } ?? 0
+  // Guide without a first frame: the guide reads an extra zero-timestep row after the video frames.
+  let guideModulationRow = guideTokens > 0 && LTXGuideSettings.withoutFirstFrame ? time : 0
   if let g = g {
     let guideOut = xEmbedder(g).reshaped(.HWC(1, guideTokens, channels.0)).to(.Float32)
     out = Functional.concat(axis: 1, out, guideOut)
@@ -2075,7 +2110,8 @@ public func LoRALTX2(
   for i in 0..<layers {
     let (mapper, block) = LoRALTX2TransformerBlock(
       prefix: "transformer_blocks.\(i)", k: (channels.0 / 32, channels.1 / 32), h: 32, b: 1,
-      t: textLength, time: time, hw: hw, guideTokens: guideTokens, a: audioFrames,
+      t: textLength, time: time, hw: hw, guideTokens: guideTokens,
+      guideModulationRow: guideModulationRow, a: audioFrames,
       tokenModulation: tokenModulation, layerIndex: i, KV: KV, usesFlashAttention: usesFlashAttention,
       useGatedAttention: useGatedAttention,
       textCrossAttentionAdaLN: textCrossAttentionAdaLN, configuration: LoRAConfiguration)
