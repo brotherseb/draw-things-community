@@ -1186,8 +1186,11 @@ extension LocalImageGenerator {
         else { return (nil, nil, 1) }
       case .ltx2_3:
         // Audio-to-video: the audio hint is the 16 kHz waveform of the clip, encoded with the LTX
-        // audio VAE and kept clean while the video is denoised. Needs the first-frame image.
-        guard audioContext == nil, image != nil, audio != nil else { return (nil, nil, 1) }
+        // audio VAE and kept clean while the video is denoised. Needs the first-frame image, or an
+        // IC-LoRA guide video that stands alone (LTXGuideSettings.withoutFirstFrame).
+        guard audioContext == nil, audio != nil,
+          image != nil || (LTXGuideSettings.withoutFirstFrame && !poses.isEmpty)
+        else { return (nil, nil, 1) }
       default:
         return (nil, nil, 1)
       }
