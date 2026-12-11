@@ -54,13 +54,13 @@ extension TextEncoder {
     if version == .minimaxH3, let meridian = MiniMaxH3MeridianSettings.current {
       // Meridian replaces the whole text encoding with its frozen embedding: no prompt, no vision
       // tokens (the reference clips reach the transformer as condition rows only).
-      precondition(!isCfgEnabled, "Meridian runs without CFG (--cfg 1).")
+      // CFG stays "enabled" for H3 at guidance 1 (the sampler then uses only the conditional row),
+      // so give both rows: Meridian has no negative prompt, the frozen embedding fills each.
       let length = meridian.promptEmbedding.shape[1]
       tokenLengthUncond = length
       tokenLengthCond = length
-      return (
-        [graph.variable(Tensor<FloatType>(from: meridian.promptEmbedding).toGPU(0))], []
-      )
+      let embedding = graph.variable(Tensor<FloatType>(from: meridian.promptEmbedding).toGPU(0))
+      return ([isCfgEnabled ? Functional.concat(axis: 0, embedding, embedding) : embedding], [])
     }
     let originalTokenLength = tokens[0].shape[0] / 2
     var tokenLength = originalTokenLength
