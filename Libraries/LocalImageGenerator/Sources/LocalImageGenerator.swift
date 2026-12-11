@@ -3777,6 +3777,10 @@ extension LocalImageGenerator {
         if modifier == .fl2va {
           height = startHeight * 16
           width = startWidth * 16
+        } else if frames > 1, let meridian = MiniMaxH3MeridianSettings.current {
+          // Meridian's clips sit at the 480-class condition canvas, as in its training.
+          height = meridian.referenceHeight
+          width = meridian.referenceWidth
         } else {
           // A reference clip is encoded 17 frames at a time at full size: from 768x1280 the video
           // encoder's activations pass 2^31 elements and the graph fails to build (assertion in

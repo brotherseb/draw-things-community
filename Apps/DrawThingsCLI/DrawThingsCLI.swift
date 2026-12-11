@@ -584,6 +584,15 @@ struct GenerateImageInputOptions: ParsableArguments {
   var video: String?
 
   @Option(
+    name: .customLong("meridian"),
+    help: ArgumentHelp(
+      "Meridian re-camera (MiniMax H3 FL2VA as Ref2VA, with the Meridian LoRAs): folder written by the kit's mac/meridian_prepare.py.",
+      discussion:
+        "The folder holds source.mp4 (the source clip at the output size, <Video 1>), cond_render.mp4 (its point-cloud render from the new camera, <Video 2>), prompt_embeds.f32 (Meridian's frozen prompt for this length) and meridian.json. Replaces --video, --image and the prompt. Needs --strength 1, --cfg 1, and the --frames, --width and --height meridian.json gives."
+    ))
+  var meridian: String?
+
+  @Option(
     name: .long,
     help:
       "Audio file for LongCat driving audio, MiniMax H3 Ref2VA native audio references, or LTX-2.3 audio-to-video (the clip follows this audio).")
@@ -4705,6 +4714,17 @@ extension DrawThingsCLI {
       imageInput.inputImage = imageInput.inputImage.map(context.path)
       imageInput.audio = imageInput.audio.map(context.path)
       output.output = output.output.map(context.path)
+      imageInput.meridian = imageInput.meridian.map(context.path)
+      if let meridian = imageInput.meridian {
+        guard imageInput.video == nil, imageInput.image.isEmpty, imageInput.initImage == nil,
+          imageInput.inputImage == nil, imageInput.audio == nil
+        else {
+          throw ValidationError(
+            "--meridian brings its own clips: drop --video, --image and --audio.")
+        }
+        // <Video 1>, the source clip, is the canvas clip as with --video.
+        imageInput.video = (meridian as NSString).appendingPathComponent("source.mp4")
+      }
 
       let imagePath = try mergedAlias(
         primary: try mergedAlias(
@@ -4977,6 +4997,28 @@ extension DrawThingsCLI {
       var hints: [(ControlHintType, [(AnyTensor, Float)])] = []
       if !moodboardImages.isEmpty {
         hints.append((.shuffle, moodboardImages.map { ($0 as AnyTensor, Float(1)) }))
+      }
+      // Meridian: <Video 2>, the point-cloud render, follows the source clip as a second reference
+      // clip, and the frozen prompt replaces the text encoder (read by TextEncoder,
+      // LocalImageGenerator and UNetFixedEncoder through MiniMaxH3MeridianSettings.current).
+      var meridianSettings: MiniMaxH3MeridianSettings? = nil
+      if let meridian = imageInput.meridian {
+        guard !backend.isRemoteOrCloud else {
+          throw ValidationError("--meridian supports only local generation.")
+        }
+        let (settings, render) = try loadMeridian(
+          directory: meridian, configuration: configuration,
+          canvasWidth: canvasWidth, canvasHeight: canvasHeight,
+          framesPerSecond: ModelZoo.framesPerSecondForModel(modelSpecification.file))
+        hints.append((.shuffle, [(render as AnyTensor, Float(1))]))
+        meridianSettings = settings
+        context.print(
+          "Meridian: \(settings.promptEmbedding.shape[1]) frozen prompt tokens, reference clips at \(settings.referenceWidth)x\(settings.referenceHeight)"
+        )
+      }
+      MiniMaxH3MeridianSettings.current = meridianSettings
+      defer {
+        MiniMaxH3MeridianSettings.current = nil
       }
 
       if backend.isRemoteOrCloud {
@@ -6183,6 +6225,54 @@ private func inputVideoSize(path: String) throws -> (width: Int, height: Int) {
 /// The frames of a video as one `NHWC(numFrames, imageHeight, imageWidth, 3)` tensor in -1...1.
 /// Frames are taken from the start at `framesPerSecond`, scaled to cover the size and
 /// center-cropped. A video shorter than `numFrames` holds its last frame.
+/// Reads a folder written by the kit's mac/meridian_prepare.py: meridian.json, the frozen prompt
+/// (little-endian Float32, tokens x 5120) and <Video 2>, the render at the condition canvas.
+private func loadMeridian(
+  directory: String, configuration: GenerationConfiguration, canvasWidth: Int, canvasHeight: Int,
+  framesPerSecond: Double
+) throws -> (MiniMaxH3MeridianSettings, Tensor<FloatType>) {
+  struct Meta: Decodable {
+    var frames: Int
+    var canvas: [Int]
+    var cond_canvas: [Int]
+    var embed_tokens: Int
+  }
+  let folder = URL(fileURLWithPath: directory)
+  let meta = try JSONDecoder().decode(
+    Meta.self, from: Data(contentsOf: folder.appendingPathComponent("meridian.json")))
+  guard meta.canvas.count == 2, meta.cond_canvas.count == 2 else {
+    throw ValidationError("meridian.json: canvas and cond_canvas must be [width, height].")
+  }
+  guard Int(configuration.numFrames) == meta.frames else {
+    throw ValidationError(
+      "--meridian: the folder was prepared for \(meta.frames) frames; pass --frames \(meta.frames).")
+  }
+  guard canvasWidth == meta.canvas[0], canvasHeight == meta.canvas[1] else {
+    throw ValidationError(
+      "--meridian: the folder was prepared for \(meta.canvas[0])x\(meta.canvas[1]); pass --width \(meta.canvas[0]) --height \(meta.canvas[1]) (got \(canvasWidth)x\(canvasHeight)).")
+  }
+  guard configuration.strength >= 1, configuration.guidanceScale == 1 else {
+    throw ValidationError("--meridian needs --strength 1 and --cfg 1 (Meridian's turbo runs without CFG).")
+  }
+  let data = try Data(contentsOf: folder.appendingPathComponent("prompt_embeds.f32"))
+  guard data.count == meta.embed_tokens * 5_120 * 4 else {
+    throw ValidationError(
+      "prompt_embeds.f32 has \(data.count) bytes, not \(meta.embed_tokens) x 5120 Float32.")
+  }
+  let values = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+  let embedding = Tensor<Float>(values, .CPU, .HWC(1, meta.embed_tokens, 5_120))
+  let render = try loadInputVideoTensor(
+    path: folder.appendingPathComponent("cond_render.mp4").path,
+    imageWidth: meta.cond_canvas[0], imageHeight: meta.cond_canvas[1],
+    framesPerSecond: framesPerSecond, numFrames: meta.frames)
+  return (
+    MiniMaxH3MeridianSettings(
+      promptEmbedding: embedding, referenceWidth: meta.cond_canvas[0],
+      referenceHeight: meta.cond_canvas[1]),
+    render
+  )
+}
+
 private func loadInputVideoTensor(
   path: String, imageWidth: Int, imageHeight: Int, framesPerSecond: Double, numFrames: Int
 ) throws -> Tensor<FloatType> {
