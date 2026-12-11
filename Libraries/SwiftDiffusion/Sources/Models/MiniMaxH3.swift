@@ -43,6 +43,31 @@ func MiniMaxH3AudioSigma(forVideoSigma sigma: Float, audioShiftRatio: Float) -> 
   return audioShiftRatio * sigma / (1 + (audioShiftRatio - 1) * sigma)
 }
 
+/// Meridian re-camera (Viggle, fork prototype): MiniMax H3 FL2VA with the Meridian LoRAs, run as
+/// Ref2VA with two reference clips, <Video 1> the source clip and <Video 2> its point-cloud render
+/// from the new camera (mid-grey holes where the source saw nothing). Meridian was trained on a
+/// text-only presentation: a frozen Qwen3-VL embedding (hidden_states[50], no vision tokens), one
+/// per clip length, replaces the text encoder; both clips are encoded at the 480-class condition
+/// canvas whatever the target size. Meridian mode is on while `current` is set (the CLI sets it for
+/// one generation with --meridian), like `Krea2EditSettings`.
+public struct MiniMaxH3MeridianSettings {
+  /// The frozen prompt embedding, `[1, tokens, 5120]`.
+  public var promptEmbedding: Tensor<Float>
+  /// Size the reference clips are encoded at (the condition canvas).
+  public var referenceWidth: Int
+  public var referenceHeight: Int
+
+  public init(promptEmbedding: Tensor<Float>, referenceWidth: Int, referenceHeight: Int) {
+    precondition(promptEmbedding.shape.count == 3 && promptEmbedding.shape[2] == 5_120)
+    self.promptEmbedding = promptEmbedding
+    self.referenceWidth = referenceWidth
+    self.referenceHeight = referenceHeight
+  }
+
+  /// The settings of the generation in progress, or nil when Meridian is off.
+  public static var current: MiniMaxH3MeridianSettings? = nil
+}
+
 public func MiniMaxH3RotaryEmbedding(
   textLength: Int, audioLength: Int = 0, videoFrames: Int = 0, videoHeight: Int = 0,
   videoWidth: Int = 0, referenceImages: [(height: Int, width: Int, position: Float)] = [],

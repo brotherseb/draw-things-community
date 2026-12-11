@@ -51,6 +51,17 @@ extension TextEncoder {
     tokenLengthUncond: inout Int, tokenLengthCond: inout Int, modifier: SamplerModifier
   ) -> ([DynamicGraph.Tensor<FloatType>], [Model]) {
     let graph = tokens[0].graph
+    if version == .minimaxH3, let meridian = MiniMaxH3MeridianSettings.current {
+      // Meridian replaces the whole text encoding with its frozen embedding: no prompt, no vision
+      // tokens (the reference clips reach the transformer as condition rows only).
+      precondition(!isCfgEnabled, "Meridian runs without CFG (--cfg 1).")
+      let length = meridian.promptEmbedding.shape[1]
+      tokenLengthUncond = length
+      tokenLengthCond = length
+      return (
+        [graph.variable(Tensor<FloatType>(from: meridian.promptEmbedding).toGPU(0))], []
+      )
+    }
     let originalTokenLength = tokens[0].shape[0] / 2
     var tokenLength = originalTokenLength
     let batchSize = isCfgEnabled ? 2 : 1
