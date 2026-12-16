@@ -3535,6 +3535,15 @@ private enum TerminalImageRenderer {
     private var didRenderFinalImage = false
     /// When set, previews go to this file instead of the terminal (--preview-file).
     private let previewFileURL: URL?
+    private var didWritePreviewFile = false
+    private var didWarnPreviewFile = false
+
+    /// A failed preview must not stop a render, but it must not stay silent either.
+    private func warnOnce(_ message: String) {
+      guard !didWarnPreviewFile else { return }
+      didWarnPreviewFile = true
+      context.print("\n" + message)
+    }
 
     /// A session that only writes previews to a file: no terminal needed.
     init(context: DrawThingsCLIContext, previewFile: String, modelVersion: ModelVersion) {
@@ -3585,8 +3594,21 @@ private enum TerminalImageRenderer {
         // A video preview has one image per latent frame: the middle one tells more than the
         // first, which usually repeats the start image.
         let images = previewImages.0
-        guard !images.isEmpty, let data = pngData(from: images[images.count / 2]) else { return }
-        try? data.write(to: previewFileURL, options: .atomic)
+        guard !images.isEmpty, let data = pngData(from: images[images.count / 2]) else {
+          warnOnce(
+            "Preview file: this model's latent (shape \(tensor.shape)) could not be turned into an image; nothing written."
+          )
+          return
+        }
+        do {
+          try data.write(to: previewFileURL, options: .atomic)
+          if !didWritePreviewFile {
+            didWritePreviewFile = true
+            context.print("\nPreview file: first image written to \(previewFileURL.path)")
+          }
+        } catch {
+          warnOnce("Preview file: cannot write \(previewFileURL.path): \(error.localizedDescription)")
+        }
         return
       }
       guard let previewImage = previewImages.0.first else { return }
@@ -5249,8 +5271,34 @@ extension DrawThingsCLI {
       }
       let runner = try LocalGenerationRunner(context: context)
       let livePreviewSession: TerminalImageRenderer.LivePreviewSession?
-      if let previewFile = execution.previewFile, !execution.disablePreview {
+      if var previewFile = execution.previewFile, !execution.disablePreview {
         // Works with an output file and without a terminal, unlike the terminal preview.
+        // Check the destination now: a render can run for hours before the first preview, and
+        // an unset shell variable ("$D/preview.png" -> "/preview.png") would only fail then.
+        let previewURL = URL(fileURLWithPath: previewFile).standardizedFileURL
+        let previewDirectory = previewURL.deletingLastPathComponent()
+        do {
+          try FileManager.default.createDirectory(
+            at: previewDirectory, withIntermediateDirectories: true)
+        } catch {
+          throw ValidationError(
+            "--preview-file: cannot create the folder \(previewDirectory.path): \(error.localizedDescription)"
+          )
+        }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: previewURL.path, isDirectory: &isDirectory),
+          isDirectory.boolValue
+        {
+          throw ValidationError("--preview-file: \(previewURL.path) is a folder, not a file.")
+        }
+        guard FileManager.default.isWritableFile(atPath: previewDirectory.path) else {
+          throw ValidationError(
+            "--preview-file: the folder \(previewDirectory.path) is not writable.")
+        }
+        previewFile = previewURL.path
+        context.print(
+          "Preview file: \(previewFile) (middle frame, rewritten during sampling; the first one comes after the first step)"
+        )
         livePreviewSession = TerminalImageRenderer.LivePreviewSession(
           context: context, previewFile: previewFile,
           modelVersion: ModelZoo.versionForModel(configuration.model ?? ""))
