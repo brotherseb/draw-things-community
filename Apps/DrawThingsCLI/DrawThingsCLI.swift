@@ -699,9 +699,18 @@ struct GenerateOutputOptions: ParsableArguments {
     help: ArgumentHelp(
       "Rename the output with the generation details and its duration.",
       discussion:
-        "With --output folder/label.png, writes folder/YYYYMMDD-HHMM_label_<model>[_lora-<name><weight>]_<width>x<height>[_<frames>f]_<steps>et_seed<seed>_<duration>.png, where the duration includes model loading (for example 2m17, or 1h05m03). A PNG also gets the prompt and settings in a \"parameters\" iTXt chunk."
+        "With --output folder/label.png, writes folder/YYYYMMDD-HHMM_label_<model>[_lora-<name><weight>]_<width>x<height>[_<frames>f]_<steps>et_seed<seed>_<duration>.png, where the duration includes model loading (for example 2m17, or 1h05m03). The file also gets the prompt and settings in the A1111 \"parameters\" layout: a \"parameters\" iTXt chunk in a PNG, the comment of a .mov or .mp4 (written without re-encoding)."
     ))
   var stamp: Bool = false
+
+  @Option(
+    name: .long,
+    help: ArgumentHelp(
+      "With --stamp, a text to keep in the file next to the settings (for example the caller's own JSON).",
+      discussion:
+        "A PNG gets it in a \"note\" iTXt chunk; a .mov or .mp4 gets it as a last \"Note: \" line of its comment."
+    ))
+  var stampNote: String?
 
   @Flag(name: .long, help: terminalImageHelp)
   var terminalImage: Bool = false
@@ -3195,7 +3204,7 @@ private func authenticateCloudRequest(
 /// generation and the duration includes model loading. A file that cannot be moved keeps its name.
 private func stampedOutputPaths(
   _ paths: [String], configuration: GenerationConfiguration, totalDuration: TimeInterval,
-  prompt: String, negativePrompt: String
+  prompt: String, negativePrompt: String, note: String? = nil
 ) -> [String] {
   let formatter = DateFormatter()
   formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -3246,11 +3255,23 @@ private func stampedOutputPaths(
       name += "." + fileExtension
     }
     let destination = url.deletingLastPathComponent().appendingPathComponent(name).path
-    if fileExtension.lowercased() == "png" {
-      embedGenerationParameters(
-        inPNGAt: path,
-        text: generationParametersText(
-          prompt: prompt, negativePrompt: negativePrompt, configuration: configuration))
+    let parameters = generationParametersText(
+      prompt: prompt, negativePrompt: negativePrompt, configuration: configuration,
+      isVideo: ["mp4", "mov"].contains(fileExtension.lowercased()))
+    let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    switch fileExtension.lowercased() {
+    case "png":
+      embedPNGText(inPNGAt: path, keyword: "parameters", text: parameters)
+      if !trimmedNote.isEmpty {
+        embedPNGText(inPNGAt: path, keyword: "note", text: trimmedNote)
+      }
+    case "mp4", "mov":
+      embedVideoComment(
+        inVideoAt: path,
+        text: trimmedNote.isEmpty
+          ? parameters : parameters + "\nNote: " + trimmedNote.replacingOccurrences(of: "\n", with: " "))
+    default:
+      break
     }
     do {
       try FileManager.default.moveItem(atPath: path, toPath: destination)
@@ -3265,7 +3286,8 @@ private func stampedOutputPaths(
 /// The prompt and settings of a generation, in the "parameters" layout that A1111 and ComfyUI image
 /// viewers read: the prompt, then "Negative prompt: …" if any, then one line of settings.
 private func generationParametersText(
-  prompt: String, negativePrompt: String, configuration: GenerationConfiguration
+  prompt: String, negativePrompt: String, configuration: GenerationConfiguration,
+  isVideo: Bool = false
 ) -> String {
   var lines = [prompt.trimmingCharacters(in: .whitespacesAndNewlines)]
   let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3279,6 +3301,9 @@ private func generationParametersText(
     "Seed: \(configuration.seed)",
     "Size: \(Int(configuration.startWidth) * 64)x\(Int(configuration.startHeight) * 64)",
   ]
+  if isVideo && configuration.numFrames > 1 {
+    settings.append("Frames: \(configuration.numFrames)")
+  }
   if let model = configuration.model {
     settings.append("Model: \(model)")
   }
@@ -3296,9 +3321,9 @@ private func generationParametersText(
   return lines.joined(separator: "\n")
 }
 
-/// Adds an uncompressed iTXt chunk with the keyword "parameters" before IEND (--stamp). The image data
-/// is not touched. A file that is not a readable PNG is left as it is.
-private func embedGenerationParameters(inPNGAt path: String, text: String) {
+/// Adds an uncompressed iTXt chunk with this keyword before IEND (--stamp: "parameters", and "note" with
+/// --stamp-note). The image data is not touched. A file that is not a readable PNG is left as it is.
+private func embedPNGText(inPNGAt path: String, keyword: String, text: String) {
   guard var data = FileManager.default.contents(atPath: path), data.count > 12,
     data.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
   else { return }
@@ -3319,7 +3344,7 @@ private func embedGenerationParameters(inPNGAt path: String, text: String) {
   // iTXt: keyword, NUL, compression flag 0, compression method 0, empty language tag, NUL,
   // empty translated keyword, NUL, UTF-8 text.
   var body = Data("iTXt".utf8)
-  body.append(Data("parameters".utf8))
+  body.append(Data(keyword.utf8))
   body.append(contentsOf: [0, 0, 0, 0, 0])
   body.append(Data(text.utf8))
   let length = UInt32(body.count - 4)
@@ -3334,6 +3359,38 @@ private func embedGenerationParameters(inPNGAt path: String, text: String) {
   ])
   data.insert(contentsOf: chunk, at: iend)
   try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+}
+
+/// Writes the text as the comment of a .mov or .mp4 (--stamp): the file is copied without re-encoding,
+/// with its other metadata kept, then replaces the original. The comment is the field that ffprobe shows
+/// and that ffmpeg keeps when it copies a stream. A file that cannot be read or rewritten is left as it is.
+private func embedVideoComment(inVideoAt path: String, text: String) {
+  #if canImport(AVFoundation) && canImport(CoreMedia) && canImport(CoreVideo)
+    let source = URL(fileURLWithPath: path)
+    let isMP4 = source.pathExtension.lowercased() == "mp4"
+    let temporary = source.deletingLastPathComponent().appendingPathComponent(
+      ".\(source.deletingPathExtension().lastPathComponent)-stamp.\(source.pathExtension)")
+    try? FileManager.default.removeItem(at: temporary)
+    let asset = AVURLAsset(url: source)
+    guard
+      let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
+    else { return }
+    let comment = AVMutableMetadataItem()
+    comment.identifier = .iTunesMetadataUserComment
+    comment.value = text as NSString
+    session.outputURL = temporary
+    session.outputFileType = isMP4 ? .mp4 : .mov
+    session.metadata =
+      asset.metadata.filter { $0.identifier != .iTunesMetadataUserComment } + [comment]
+    let semaphore = DispatchSemaphore(value: 0)
+    session.exportAsynchronously { semaphore.signal() }
+    semaphore.wait()
+    guard session.status == .completed else {
+      try? FileManager.default.removeItem(at: temporary)
+      return
+    }
+    _ = try? FileManager.default.replaceItemAt(source, withItemAt: temporary)
+  #endif
 }
 
 private func pngCRC32(_ bytes: Data) -> UInt32 {
@@ -5066,7 +5123,8 @@ extension DrawThingsCLI {
           ? stampedOutputPaths(
             result.outputPaths, configuration: configuration,
             totalDuration: result.timing.totalGenerationDuration,
-            prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt)
+            prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt,
+            note: output.stampNote)
           : result.outputPaths
         if writesOutputFile {
           for path in writtenPaths {
@@ -5369,7 +5427,8 @@ extension DrawThingsCLI {
         ? stampedOutputPaths(
           result.outputPaths, configuration: configuration,
           totalDuration: result.timing.totalGenerationDuration,
-          prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt)
+          prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt,
+          note: output.stampNote)
         : result.outputPaths
       if writesOutputFile {
         for path in writtenPaths {
