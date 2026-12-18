@@ -8,6 +8,7 @@ let package = Package(
   products: [
     .executable(name: "gRPCServerCLI", targets: ["gRPCServerCLI"]),
     .executable(name: "draw-things-cli", targets: ["DrawThingsCLI"]),
+    .executable(name: "model-quantizer", targets: ["ModelQuantizer"]),
     .library(name: "_MediaGenerationKit", targets: ["_MediaGenerationKit"]),
   ],
   dependencies: [
@@ -534,6 +535,16 @@ let package = Package(
       name: "DrawThingsCLI",
       dependencies: ["DrawThingsCLILib"],
       path: "Apps/DrawThingsCLI/Executable"
+    ),
+    .executableTarget(
+      name: "ModelQuantizer",
+      dependencies: [
+        "Diffusion",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+        .product(name: "NNC", package: "s4nnc"),
+      ],
+      path: "Apps/ModelQuantizer",
+      sources: ["Quantizer.swift"]
     ),
     .target(
       name: "DeviceAttestation",
