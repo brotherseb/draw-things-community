@@ -1,3 +1,86 @@
+# About this fork
+
+This is a personal fork of [drawthingsai/draw-things-community](https://github.com/drawthingsai/draw-things-community), centered on `draw-things-cli` on Apple silicon Macs: audio-driven and pose-driven video, in-context editing, more control over LoRAs and second passes, and options for scripts and front ends. It follows upstream by merging it regularly. It is not affiliated with Draw Things; for the app and official builds, use the upstream repository.
+
+The additions are experimental and have only been run on an M4 Max with macOS 27. They need macOS 14 or later.
+
+```bash
+swift build -c release --product draw-things-cli
+swift run -c release draw-things-cli generate --help
+```
+
+## What it adds
+
+**LTX-2.3 video**
+
+| Option | What it does |
+|---|---|
+| `--audio`, `--audio-start-time` | Audio-to-video: the clip follows a supplied audio track, such as a song. Needs a first-frame `--image`. |
+| `--control-video`, `--control-downscale` | Guide video for an IC-LoRA, such as a pose skeleton. Needs a first-frame `--image`. |
+| `--second-pass-model` | Runs the hires fix pass on another checkpoint. |
+| `--sigmas`, `--second-pass-sigmas` | Manual sigma schedules. |
+| `--ltx-decode-depth`, `--ltx-decode-lookback` | Temporal tiles of the video decoder. Frames no longer darken where tiles meet. |
+
+**MiniMax H3 video**
+
+| Option | What it does |
+|---|---|
+| `--audio` with `--video` | Uses an audio track and a reference clip together. `--audio-start-time` also works here. |
+| `--meridian` | Films an existing clip again from another camera. See [Scripts/meridian](Scripts/meridian/README.md). |
+
+**Krea 2 editing**
+
+| Option | What it does |
+|---|---|
+| `--krea2-edit` | In-context edit with an Identity Edit LoRA. The `--image` files are the references: the scene first, the subject last. |
+| `--krea2-ref-boost`, `--krea2-ref-boost-a` | How closely the subject, or the other references, are followed. |
+| `--krea2-ref-position`, `--krea2-ref-position-a` | Places a reference on the output layout (`aligned`) or next to it (`beside`). |
+
+**LoRAs and models**
+
+| Command | What it does |
+|---|---|
+| `import-lora` | Converts a LoRA and registers it, with an explicit `--version` when it cannot be detected. LoKr adapters are converted too (`--lokr-rank`). |
+| `merge-lora` | Bakes a LoRA into a copy of a model, quantized models included. |
+| `model-quantizer --eight-bit`, `--i8x` | Separate SwiftPM product: writes the large linear weights in 8-bit, or in 8-bit S. |
+
+`generate` also stops with an explanation when a requested LoRA would have been silently ignored.
+
+**Scripts and front ends**
+
+| Option | What it does |
+|---|---|
+| `--stamp`, `--stamp-note` | Names the output after its settings and duration, and writes the prompt and settings into the PNG, MOV or MP4. |
+| `--preview-file` | Writes the live preview to a PNG at every step. LTX previews need the Draw Things app in `/Applications`. |
+| `--batch-count`, `--weights-cache` | Several outputs with successive seeds in one process, keeping the weights in memory between them. |
+
+## Examples
+
+A clip that follows ten seconds of a song, from 38.5 s:
+
+```bash
+draw-things-cli generate --model ltx_2.3_22b_distilled_1.1_q6p.ckpt \
+  --image first-frame.png --crop --audio song.wav --audio-start-time 38.5 \
+  --prompt "A singer performs to the camera" \
+  --width 576 --height 1024 --frames 249 --output clip.mp4 --stamp
+```
+
+Importing a LoRA, then baking it into a model:
+
+```bash
+draw-things-cli import-lora my_lora.safetensors --version ltx2.3 --output my_lora_f16.ckpt
+draw-things-cli merge-lora --model ltx_2.3_22b_distilled_1.1_q6p.ckpt \
+  --lora my_lora_f16.ckpt --output ltx_2.3_my_lora_q6p.ckpt
+```
+
+If a generation ends with "no tensors returned" or gives a grey image, check that your terminal can read the models: the default folder belongs to the Draw Things app, so the terminal may need Full Disk Access in System Settings.
+
+The code is under GPL-v3, like upstream. Models and LoRAs have their own licenses, and some forbid commercial use or exclude some countries: check them before you use or publish anything.
+
+The rest of this file is the upstream README.
+
+---
+
 # Draw Things Community
 
 This is a community repository that maintains public-facing code that runs [the Draw Things app](https://apps.apple.com/us/app/draw-things-ai-generation/id6444050820).

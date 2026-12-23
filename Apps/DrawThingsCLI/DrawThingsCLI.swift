@@ -586,7 +586,7 @@ struct GenerateImageInputOptions: ParsableArguments {
   @Option(
     name: .customLong("meridian"),
     help: ArgumentHelp(
-      "Meridian re-camera (MiniMax H3 FL2VA as Ref2VA, with the Meridian LoRAs): folder written by the kit's mac/meridian_prepare.py.",
+      "Meridian re-camera (MiniMax H3 FL2VA as Ref2VA, with the Meridian LoRAs): folder written by Scripts/meridian/meridian_prepare.py.",
       discussion:
         "The folder holds source.mp4 (the source clip at the output size, <Video 1>), cond_render.mp4 (its point-cloud render from the new camera, <Video 2>), prompt_embeds.f32 (Meridian's frozen prompt for this length) and meridian.json. Replaces --video, --image and the prompt. Needs --strength 1, --cfg 1, and the --frames, --width and --height meridian.json gives."
     ))
@@ -600,7 +600,7 @@ struct GenerateImageInputOptions: ParsableArguments {
 
   @Option(
     name: .customLong("audio-start-time"),
-    help: "LTX-2.3 audio-to-video: start of the audio segment, in seconds.")
+    help: "LTX-2.3 audio-to-video and MiniMax H3: start of the audio segment, in seconds.")
   var audioStartTime: Double = 0
 
   @Flag(
@@ -6418,7 +6418,7 @@ private func inputVideoSize(path: String) throws -> (width: Int, height: Int) {
 /// The frames of a video as one `NHWC(numFrames, imageHeight, imageWidth, 3)` tensor in -1...1.
 /// Frames are taken from the start at `framesPerSecond`, scaled to cover the size and
 /// center-cropped. A video shorter than `numFrames` holds its last frame.
-/// Reads a folder written by the kit's mac/meridian_prepare.py: meridian.json, the frozen prompt
+/// Reads a folder written by Scripts/meridian/meridian_prepare.py: meridian.json, the frozen prompt
 /// (little-endian Float32, tokens x 5120) and <Video 2>, the render at the condition canvas.
 private func loadMeridian(
   directory: String, configuration: GenerationConfiguration, canvasWidth: Int, canvasHeight: Int,
