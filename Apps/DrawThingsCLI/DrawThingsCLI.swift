@@ -3643,10 +3643,12 @@ private enum TerminalImageRenderer {
     }
 
     func update(tensor: Tensor<FloatType>) {
-      // The TAESD decoder crashes the CLI when it runs without a terminal session, so the file
-      // preview uses the plain latent-to-RGB approximation: small and soft, but safe.
+      // The file preview uses the plain latent-to-RGB approximation: small and soft, but it needs no
+      // resource. LTX-2 has no such approximation, so it goes through its tiny decoder, taken from
+      // the installed Draw Things app (the other decoders still crash when their archive is missing).
+      let isLTX2 = modelVersion == .ltx2 || modelVersion == .ltx2_3
       let previewImages = ImageConverter.cgImages(
-        fromLatent: tensor, canUseTAESD: previewFileURL == nil, version: modelVersion)
+        fromLatent: tensor, canUseTAESD: previewFileURL == nil || isLTX2, version: modelVersion)
       if let previewFileURL {
         // A video preview has one image per latent frame: the middle one tells more than the
         // first, which usually repeats the start image.
@@ -3654,6 +3656,9 @@ private enum TerminalImageRenderer {
         guard !images.isEmpty, let data = pngData(from: images[images.count / 2]) else {
           warnOnce(
             "Preview file: this model's latent (shape \(tensor.shape)) could not be turned into an image; nothing written."
+              + (isLTX2
+                ? " LTX-2 previews need the decoder of the Draw Things app, installed in /Applications."
+                : "")
           )
           return
         }

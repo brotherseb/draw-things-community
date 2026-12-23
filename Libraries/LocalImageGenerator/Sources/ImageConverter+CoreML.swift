@@ -8,6 +8,25 @@ import Foundation
 
 #if canImport(CoreML)
   extension ImageConverter {
+    /// The tiny decoders ship inside the Draw Things app. A command line build has no such resource,
+    /// so it borrows the one from the installed app. nil when there is none: no preview, no crash.
+    private static func tinyDecoderArchiveURL(forResource name: String) -> URL? {
+      if let url = Bundle.main.url(forResource: name, withExtension: "zip") {
+        return url
+      }
+      #if os(macOS)
+        let applications = FileManager.default.urls(
+          for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+        for directory in applications {
+          let url = directory.appendingPathComponent(
+            "Draw Things.app/Contents/Resources/\(name).zip")
+          if FileManager.default.isReadableFile(atPath: url.path) {
+            return url
+          }
+        }
+      #endif
+      return nil
+    }
     static let flux1UnzipItem: URL? = {
       let fileManager = FileManager.default
       let urls = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)
@@ -569,10 +588,8 @@ import Foundation
         else {
           return coreMLUrl.appendingPathComponent("ltx_2_tae")
         }
-        try fileManager.unzipItem(
-          at: Bundle.main.url(
-            forResource: "ltx_2_tae", withExtension: "zip")!,
-          to: coreMLUrl)
+        guard let archiveUrl = tinyDecoderArchiveURL(forResource: "ltx_2_tae") else { return nil }
+        try fileManager.unzipItem(at: archiveUrl, to: coreMLUrl)
         do {
           try fileManager.linkItem(
             at: coreMLUrl.appendingPathComponent("ltx_2_tae/weight.bin"),
@@ -638,10 +655,8 @@ import Foundation
         else {
           return coreMLUrl.appendingPathComponent("ltx_2.3_tae")
         }
-        try fileManager.unzipItem(
-          at: Bundle.main.url(
-            forResource: "ltx_2.3_tae", withExtension: "zip")!,
-          to: coreMLUrl)
+        guard let archiveUrl = tinyDecoderArchiveURL(forResource: "ltx_2.3_tae") else { return nil }
+        try fileManager.unzipItem(at: archiveUrl, to: coreMLUrl)
         do {
           try fileManager.linkItem(
             at: coreMLUrl.appendingPathComponent("ltx_2.3_tae/weight.bin"),
