@@ -2,6 +2,53 @@ import ModelZoo
 import XCTest
 
 final class ModelZooTests: XCTestCase {
+  func testLLMDeepSeek41FlashCatalog() throws {
+    let engram = "deepseek_4.1_flash_1214_i2x.engram"
+    for bits in [2, 3, 4] {
+      let file = "deepseek_4.1_flash_1214_i\(bits)x.ckpt"
+      let specification = try XCTUnwrap(LLMZoo.specificationForModel(file))
+      XCTAssertEqual(specification.name, "DeepSeek 4.1 Flash 1214 (\(bits)-bit S)")
+      XCTAssertEqual(specification.version, .deepseek_4_1_flash)
+      XCTAssertEqual(specification.minor, ._1214)
+      XCTAssertEqual(specification.huggingFaceLink, "deepseek-ai/DeepSeek-V4.1-Flash-1214")
+      XCTAssertEqual(
+        try JSONDecoder().decode(
+          LLMZoo.Specification.self, from: JSONEncoder().encode(specification)),
+        specification)
+      XCTAssertEqual(specification.requiredFiles, [file, engram])
+      XCTAssertEqual(
+        specification.files, [file, engram, "deepseek_4.1_flash_1214_dspark_i4x.ckpt"])
+      XCTAssertEqual(LLMZoo.isModelDeprecated(file), bits == 3, file)
+    }
+    for suffix in ["i2x", "i3x"] {
+      let previous = try XCTUnwrap(
+        LLMZoo.specificationForModel("deepseek_4.1_flash_1017_\(suffix).ckpt"))
+      XCTAssertEqual(previous.minor, ._1017)
+      XCTAssertTrue(LLMZoo.isModelDeprecated(previous.file))
+    }
+  }
+
+  func testLLMSpecificationMinorPreservesLeadingZeros() throws {
+    for (file, tag) in [
+      ("deepseek_4_flash_0731_i2x.ckpt", "0731"), ("deepseek_4.1_flash_0910_i2x.ckpt", "0910"),
+    ] {
+      let specification = try XCTUnwrap(LLMZoo.specificationForModel(file))
+      let data = try JSONEncoder().encode(specification)
+      let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      XCTAssertEqual(json["minor"] as? String, tag)
+      XCTAssertEqual(try JSONDecoder().decode(LLMZoo.Specification.self, from: data), specification)
+    }
+  }
+
+  func testLLMSpecificationIgnoresUnknownMinor() throws {
+    let json = """
+      {"name":"Future release","file":"future.ckpt","version":"deepseek_4.1_flash","minor":"0115a"}
+      """
+    let specification = try JSONDecoder().decode(LLMZoo.Specification.self, from: Data(json.utf8))
+    XCTAssertNil(specification.minor)
+    XCTAssertEqual(specification.version, .deepseek_4_1_flash)
+  }
+
   func testLLMInkling2SmallCatalogAndEncoding() throws {
     let specification = try XCTUnwrap(LLMZoo.specificationForModel("inkling_2_small_i2x.ckpt"))
     XCTAssertEqual(specification.version.rawValue, "inkling_2_small")
@@ -16,13 +63,36 @@ final class ModelZooTests: XCTestCase {
   }
 
   func testLLMInkling2MiniCatalogAndEncoding() throws {
-    for file in ["inkling_2_mini_i3x.ckpt", "inkling_2_mini_i4x.ckpt"] {
+    for file in ["inkling_2_mini_i2x.ckpt", "inkling_2_mini_i4x.ckpt"] {
       let specification = try XCTUnwrap(LLMZoo.specificationForModel(file))
       XCTAssertEqual(specification.version.rawValue, "inkling_2_mini")
       XCTAssertEqual(specification.requiredFiles, [specification.file])
       XCTAssertEqual(specification.files, [specification.file, "inkling_2_mini_dspark_i5x.ckpt"])
       XCTAssertEqual(LLMZoo.subtitleForModel(specification.file), "Thinking Machines Lab")
       XCTAssertFalse(LLMZoo.isModelDeprecated(specification.file))
+      XCTAssertEqual(
+        try JSONDecoder().decode(
+          LLMZoo.Specification.self,
+          from: JSONEncoder().encode(specification)), specification)
+    }
+  }
+
+  func testLLMQwen38CheckpointsAreDeprecated() {
+    for file in ["qwen_3.8_27b_i2x.ckpt", "qwen_3.8_27b_i4x.ckpt", "qwen_3.8_27b_i8x.ckpt"] {
+      XCTAssertTrue(LLMZoo.isModelDeprecated(file), file)
+    }
+  }
+
+  func testLLMQwen4CatalogAndEncoding() throws {
+    for file in ["qwen_4_35b_a3b_i2x.ckpt", "qwen_4_35b_a3b_i4x.ckpt"] {
+      let specification = try XCTUnwrap(LLMZoo.specificationForModel(file))
+      XCTAssertEqual(specification.version.rawValue, "qwen_4_35b_a3b")
+      // Both checkpoints require the same n-gram table.
+      XCTAssertEqual(specification.engram, "qwen_4_35b_a3b_i4x.ngram")
+      XCTAssertEqual(specification.requiredFiles, [file, "qwen_4_35b_a3b_i4x.ngram"])
+      XCTAssertEqual(specification.files, specification.requiredFiles)
+      XCTAssertEqual(LLMZoo.subtitleForModel(file), "Qwen, from Alibaba Group")
+      XCTAssertFalse(LLMZoo.isModelDeprecated(file))
       XCTAssertEqual(
         try JSONDecoder().decode(
           LLMZoo.Specification.self,
@@ -64,6 +134,7 @@ final class ModelZooTests: XCTestCase {
     let specification = try JSONDecoder().decode(
       LLMZoo.Specification.self, from: Data(json.utf8))
 
+    XCTAssertNil(specification.minor)
     XCTAssertNil(specification.engram)
     XCTAssertNil(specification.draftFile)
     XCTAssertTrue(LLMZoo.isModelDownloaded(specification, memorizedBy: [specification.file]))

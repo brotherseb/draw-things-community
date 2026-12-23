@@ -13,14 +13,14 @@ let package = Package(
   ],
   dependencies: [
     .package(
-      url: "https://github.com/liuliu/ccv.git", revision: "aa1174828ceb0c0dad481397560ef0f4bf60b4f1"
+      url: "https://github.com/liuliu/ccv.git", revision: "e83d9bda46f5f27833a5ab1d164ba6aa4bb4c861"
     ),
     .package(
       url: "https://github.com/liuliu/s4nnc.git",
-      revision: "857de0f68341587c7000ca734f77899b0c4a6c9e"),
+      revision: "fb72a7733a1ee49d4136f14905306a65f95adad2"),
     .package(
       url: "https://github.com/liuliu/dflat.git",
-      revision: "73925e51e4f44add842177a229f9990cb13711ff"),
+      revision: "ebaa395e885fa150432967164b8b92815fdf9717"),
     .package(
       url: "https://github.com/liuliu/swift-fickling.git",
       revision: "5c982bf479c4cdf8c7f72002cd79ec88b553ab34"),
@@ -579,7 +579,8 @@ let package = Package(
     .target(
       name: "WebSearch",
       dependencies: [
-        .product(name: "SwiftSoup", package: "SwiftSoup")
+        "Utils",
+        .product(name: "SwiftSoup", package: "SwiftSoup"),
       ],
       path: "Libraries/WebSearch/Sources"
     ),
@@ -630,6 +631,19 @@ if FileManager.default.fileExists(atPath: localCodePath) {
     .package(name: "SwiftMath", path: "Vendors/SwiftMath"),
   ]
   package.targets += [
+    .target(name: "EventSource", path: "Vendors/EventSource/Sources"),
+    .target(
+      name: "MCP",
+      dependencies: [
+        "EventSource",
+        .product(name: "Logging", package: "swift-log"),
+      ],
+      path: "Vendors/MCP/Sources",
+      exclude: ["Base/Transports/NetworkTransport.swift"]
+    ),
+    .target(
+      name: "MCPClient", dependencies: ["MCP"], path: "Libraries/MCPClient/Sources"
+    ),
     .target(
       name: "PrivacyPassClient",
       dependencies: [
@@ -736,6 +750,7 @@ if FileManager.default.fileExists(atPath: localCodePath) {
     ),
     .target(
       name: "RemoteAPI",
+      dependencies: ["Utils"],
       path: "Libraries/RemoteAPI/Sources"
     ),
     .target(
@@ -902,7 +917,10 @@ if FileManager.default.fileExists(atPath: localCodePath) {
       name: "DeviceLink",
       dependencies: [
         "DataChannel",
+        .product(name: "NIOCore", package: "swift-nio"),
+        .product(name: "NIOPosix", package: "swift-nio"),
         .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+        .product(name: "GRPC", package: "grpc-swift"),
       ],
       path: "Libraries/DeviceLink",
       exclude: ["BUILD", "Protos", "Tests"],
@@ -967,11 +985,12 @@ if FileManager.default.fileExists(atPath: localCodePath) {
         "ProvisioningFiles",
         "Resources",
         "Sources/Features",
+        "Sources/Models/context_cache.fbs",
         "StaticInlineNode",
         "StaticInlinePython",
         "SupportingFiles",
       ],
-      sources: ["Sources"],
+      sources: ["Sources", "PreGeneratedSPM"],
       swiftSettings: [.define("LOCALCODE_CATALYST_ASAN")]
     ),
   ]

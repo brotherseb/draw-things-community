@@ -10,13 +10,14 @@ public struct LLMZoo: DownloadZoo {
     /// runs without it.
     public let draftFile: String?
     public let version: LLMVersion
+    public let minor: LLMVersion.Minor?
     public let deprecated: Bool?
     public let huggingFaceLink: String?
     public let note: String?
 
     public init(
       name: String, file: String, engram: String? = nil, draftFile: String? = nil,
-      version: LLMVersion, deprecated: Bool? = nil,
+      version: LLMVersion, minor: LLMVersion.Minor? = nil, deprecated: Bool? = nil,
       huggingFaceLink: String? = nil, note: String? = nil
     ) {
       self.name = name
@@ -24,9 +25,26 @@ public struct LLMZoo: DownloadZoo {
       self.engram = engram
       self.draftFile = draftFile
       self.version = version
+      self.minor = minor
       self.deprecated = deprecated
       self.huggingFaceLink = huggingFaceLink
       self.note = note
+    }
+
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      // A newer catalog can name a release whose allocation this build doesn't know.
+      let minor = try container.decodeIfPresent(String.self, forKey: .minor)
+      self.init(
+        name: try container.decode(String.self, forKey: .name),
+        file: try container.decode(String.self, forKey: .file),
+        engram: try container.decodeIfPresent(String.self, forKey: .engram),
+        draftFile: try container.decodeIfPresent(String.self, forKey: .draftFile),
+        version: try container.decode(LLMVersion.self, forKey: .version),
+        minor: minor.flatMap(LLMVersion.Minor.init(rawValue:)),
+        deprecated: try container.decodeIfPresent(Bool.self, forKey: .deprecated),
+        huggingFaceLink: try container.decodeIfPresent(String.self, forKey: .huggingFaceLink),
+        note: try container.decodeIfPresent(String.self, forKey: .note))
     }
 
     /// Every file the model downloads: the checkpoint, then its companions.
@@ -43,33 +61,48 @@ public struct LLMZoo: DownloadZoo {
   public static let builtinSpecifications: [Specification] = [
     Specification(
       name: "Qwen 3.8 27B (2-bit S)", file: "qwen_3.8_27b_i2x.ckpt",
-      version: .qwen_3_5_27b, huggingFaceLink: "Qwen/Qwen3.8-27B",
+      version: .qwen_3_5_27b, deprecated: true, huggingFaceLink: "Qwen/Qwen3.8-27B",
       note:
         "A small but capable model that understands images. Strong at coding and excels at long-horizon work."
     ),
     Specification(
       name: "Qwen 3.8 27B (4-bit S)", file: "qwen_3.8_27b_i4x.ckpt",
-      version: .qwen_3_5_27b, huggingFaceLink: "Qwen/Qwen3.8-27B",
+      version: .qwen_3_5_27b, deprecated: true, huggingFaceLink: "Qwen/Qwen3.8-27B",
       note:
         "A small but capable model that understands images. Strong at coding and excels at long-horizon work."
     ),
     Specification(
       name: "Qwen 3.8 27B (8-bit S)", file: "qwen_3.8_27b_i8x.ckpt",
-      version: .qwen_3_5_27b,
+      version: .qwen_3_5_27b, deprecated: true,
       note:
         "A small but capable model that understands images. Strong at coding and excels at long-horizon work."
     ),
     Specification(
+      name: "Qwen 4 35B A3B (2-bit S)", file: "qwen_4_35b_a3b_i2x.ckpt",
+      engram: "qwen_4_35b_a3b_i4x.ngram",
+      version: .qwen_4_35b_a3b, huggingFaceLink: "Qwen/Qwen4-35B-A3B",
+      note:
+        "A fast model that understands images and keeps its reasoning brief. Its long context helps it follow code changes across many files."
+    ),
+    Specification(
+      name: "Qwen 4 35B A3B (4-bit S)", file: "qwen_4_35b_a3b_i4x.ckpt",
+      engram: "qwen_4_35b_a3b_i4x.ngram",
+      version: .qwen_4_35b_a3b, huggingFaceLink: "Qwen/Qwen4-35B-A3B",
+      note:
+        "A fast model that understands images and keeps its reasoning brief. Its long context helps it follow code changes across many files."
+    ),
+    Specification(
       name: "DeepSeek 4.1 Flash 0910 (2-bit S)", file: "deepseek_4.1_flash_0910_i2x.ckpt",
       engram: "deepseek_4.1_flash_0910_i2x.engram",
-      version: .deepseek_4_1_flash, deprecated: true,
+      version: .deepseek_4_1_flash, minor: ._0910, deprecated: true,
       huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash"
     ),
     Specification(
       name: "DeepSeek 4.1 Flash 1017 (2-bit S)", file: "deepseek_4.1_flash_1017_i2x.ckpt",
       engram: "deepseek_4.1_flash_1017_i2x.engram",
       draftFile: "deepseek_4.1_flash_1017_dspark_i4x.ckpt",
-      version: .deepseek_4_1_flash, huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      version: .deepseek_4_1_flash, minor: ._1017, deprecated: true,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       note:
         "The most capable model, with frontier intelligence and image understanding. Built for long-horizon work and the most complex problems."
     ),
@@ -77,13 +110,42 @@ public struct LLMZoo: DownloadZoo {
       name: "DeepSeek 4.1 Flash 1017 (3-bit S)", file: "deepseek_4.1_flash_1017_i3x.ckpt",
       engram: "deepseek_4.1_flash_1017_i2x.engram",
       draftFile: "deepseek_4.1_flash_1017_dspark_i4x.ckpt",
-      version: .deepseek_4_1_flash, huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      version: .deepseek_4_1_flash, minor: ._1017, deprecated: true,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       note:
         "The most capable model, with frontier intelligence and image understanding. Built for long-horizon work and the most complex problems."
     ),
     Specification(
+      name: "DeepSeek 4.1 Flash 1214 (2-bit S)", file: "deepseek_4.1_flash_1214_i2x.ckpt",
+      engram: "deepseek_4.1_flash_1214_i2x.engram",
+      draftFile: "deepseek_4.1_flash_1214_dspark_i4x.ckpt",
+      version: .deepseek_4_1_flash, minor: ._1214,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      note:
+        "One of the most capable open-weight models, with image understanding and strong coding skills. Updated December 14, 2026, with improved autonomy and faster parallel tool calling."
+    ),
+    Specification(
+      name: "DeepSeek 4.1 Flash 1214 (3-bit S)", file: "deepseek_4.1_flash_1214_i3x.ckpt",
+      engram: "deepseek_4.1_flash_1214_i2x.engram",
+      draftFile: "deepseek_4.1_flash_1214_dspark_i4x.ckpt",
+      version: .deepseek_4_1_flash, minor: ._1214, deprecated: true,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      note:
+        "One of the most capable open-weight models, with image understanding and strong coding skills. Updated December 14, 2026, with improved autonomy and faster parallel tool calling."
+    ),
+    Specification(
+      name: "DeepSeek 4.1 Flash 1214 (4-bit S)", file: "deepseek_4.1_flash_1214_i4x.ckpt",
+      engram: "deepseek_4.1_flash_1214_i2x.engram",
+      draftFile: "deepseek_4.1_flash_1214_dspark_i4x.ckpt",
+      version: .deepseek_4_1_flash, minor: ._1214,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      note:
+        "One of the most capable open-weight models, with image understanding and strong coding skills. Updated December 14, 2026, with improved autonomy and faster parallel tool calling."
+    ),
+    Specification(
       name: "DeepSeek 4 Flash 0731 (2-bit S)", file: "deepseek_4_flash_0731_i2x.ckpt",
-      version: .deepseek_4_flash, huggingFaceLink: "deepseek-ai/DeepSeek-V4-Flash-0731",
+      version: .deepseek_4_flash, minor: ._0731,
+      huggingFaceLink: "deepseek-ai/DeepSeek-V4-Flash-0731",
       note:
         "A fast, powerful text-only model. Thrives on long-horizon, more complex problems, in coding and beyond."
     ),
@@ -102,7 +164,7 @@ public struct LLMZoo: DownloadZoo {
         "A new general-purpose model from Thinking Machines Lab, made in the U.S. Excels at understanding images, and strong at search, tool use and knowledge work."
     ),
     Specification(
-      name: "Inkling 2 Mini (3-bit S)", file: "inkling_2_mini_i3x.ckpt",
+      name: "Inkling 2 Mini (2-bit S)", file: "inkling_2_mini_i2x.ckpt",
       draftFile: "inkling_2_mini_dspark_i5x.ckpt",
       version: .inkling_2_mini, huggingFaceLink: "thinkingmachines/Inkling-2-Mini",
       note:
@@ -115,6 +177,10 @@ public struct LLMZoo: DownloadZoo {
       note:
         "A compact general-purpose model from Thinking Machines Lab, made in the U.S. Understands images, and is fast at tool use and everyday work."
     ),
+    Specification(
+      name: "Inkling 2 Mini (3-bit S)", file: "inkling_2_mini_i3x.ckpt",
+      draftFile: "inkling_2_mini_dspark_i5x.ckpt",
+      version: .inkling_2_mini, deprecated: true),
     Specification(
       name: "GLM 5.3 Flash (2-bit S)", file: "glm_5.3_flash_i2x.ckpt",
       version: .glm_5_3_flash, deprecated: true),
@@ -238,7 +304,7 @@ public struct LLMZoo: DownloadZoo {
   public static func subtitleForModel(_ name: String) -> String {
     guard let specification = specificationForModel(name) else { return "" }
     switch specification.version {
-    case .qwen_3_5_4b, .qwen_3_5_9b, .qwen_3_5_27b:
+    case .qwen_3_5_4b, .qwen_3_5_9b, .qwen_3_5_27b, .qwen_4_35b_a3b:
       return "Qwen, from Alibaba Group"
     case .deepseek_4_flash, .deepseek_4_1_flash:
       return "DeepSeek AI"

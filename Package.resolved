@@ -5,7 +5,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/liuliu/ccv.git",
       "state" : {
-        "revision" : "aa1174828ceb0c0dad481397560ef0f4bf60b4f1"
+        "revision" : "e83d9bda46f5f27833a5ab1d164ba6aa4bb4c861"
       }
     },
     {
@@ -13,7 +13,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/liuliu/dflat.git",
       "state" : {
-        "revision" : "73925e51e4f44add842177a229f9990cb13711ff"
+        "revision" : "ebaa395e885fa150432967164b8b92815fdf9717"
       }
     },
     {
@@ -46,7 +46,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/liuliu/s4nnc.git",
       "state" : {
-        "revision" : "857de0f68341587c7000ca734f77899b0c4a6c9e"
+        "revision" : "fb72a7733a1ee49d4136f14905306a65f95adad2"
       }
     },
     {

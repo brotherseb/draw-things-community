@@ -1020,6 +1020,18 @@ private enum ModelsDirectoryResolver {
     #endif
   }
 
+  /// The zoos keep what they read for as long as the process lives, which in an embedded shell is
+  /// many invocations, so read the custom specifications again for this one.
+  static func use(_ modelsDirectory: URL) {
+    ModelZoo.isExternalUrlsPreferred = true
+    ModelZoo.externalUrls = [modelsDirectory]
+    ModelZoo.reloadCustomSpecifications()
+    LoRAZoo.reloadCustomSpecifications()
+    ControlNetZoo.reloadCustomSpecifications()
+    UpscalerZoo.reloadCustomSpecifications()
+    TextualInversionZoo.reloadCustomSpecifications()
+  }
+
   private static func executableAdjacentModelsDirectoryIfExists(context: DrawThingsCLIContext)
     -> URL?
   {
@@ -1276,6 +1288,16 @@ enum RecommendedSettingsResolver {
       builder.guidanceScale = 1
       builder.sampler = .dDIMTrailing
       builder.shift = 3
+    } else if modelSpecification.version == .ideogram4_6 {
+      // Distilled to 12 steps without guidance. Shift 3.85 best approximates the reference
+      // schedule from 768x768 to 2048x2048.
+      builder.steps = 12
+      builder.guidanceScale = 1
+      builder.sampler = .dDIMTrailing
+      builder.resolutionDependentShift = false
+      builder.shift = 3.85
+      builder.snapback = ImageGeneratorUtils.isEditModel(
+        modelSpecification.version, modifier: modelSpecification.modifier ?? .none)
     } else if modelSpecification.version == .seedvr2_3b
       || modelSpecification.version == .seedvr2_7b
     {
@@ -1888,7 +1910,7 @@ private func defaultImportScale(for version: ModelVersion, artifactFileName: Str
   case .sdxlBase, .sdxlRefiner, .ssd1b, .hiDreamI1, .hiDreamO1, .qwenImage, .qwenImage2_1, .zImage,
     .ernieImage, .wurstchenStageC, .wurstchenStageB, .sd3, .sd3Large, .auraflow, .flux1, .flux2,
     .flux2_9b, .flux2_4b, .flux3_5b, .mossImage, .cosmos2_5_2b, .cosmos2_5_2_9b, .ltx2,
-    .ltx2_3, .ideogram4, .krea2:
+    .ltx2_3, .ideogram4, .ideogram4_6, .krea2:
     return 16
   case .pixart:
     return artifactFileName.contains("512") ? 8 : 16
@@ -1914,7 +1936,7 @@ private func validateCustomTextEncoderSupport(
     .qwenImage2_1, .wan22_5b, .zImage, .flux2, .flux2_9b, .flux2_4b, .flux3_5b, .mossImage,
     .cosmos2_5_2b, .cosmos2_5_2_9b,
     .ltx2, .ltx2_3,
-    .seedvr2_3b, .seedvr2_7b, .ideogram4, .krea2, .longcatVideoAvatar1_5, .minimaxH3,
+    .seedvr2_3b, .seedvr2_7b, .ideogram4, .ideogram4_6, .krea2, .longcatVideoAvatar1_5, .minimaxH3,
     .minimaxH3Image:
     throw ValidationError(
       "Custom text encoder import is not supported for \(ModelZoo.humanReadableNameForVersion(version))."
@@ -1945,7 +1967,8 @@ private func projectedImportedOutputFiles(
       .qwenImage2_1, .wan22_5b, .zImage, .flux2, .flux2_9b, .flux2_4b, .flux3_5b, .mossImage,
       .cosmos2_5_2b, .cosmos2_5_2_9b,
       .ltx2,
-      .ltx2_3, .seedvr2_3b, .seedvr2_7b, .ideogram4, .krea2, .longcatVideoAvatar1_5, .minimaxH3,
+      .ltx2_3, .seedvr2_3b, .seedvr2_7b, .ideogram4, .ideogram4_6, .krea2, .longcatVideoAvatar1_5,
+      .minimaxH3,
       .minimaxH3Image:
       break
     }
@@ -4371,8 +4394,7 @@ private func runLoRATraining(context: DrawThingsCLIContext, _ options: LoRATrain
   let modelsDirectory = try ModelsDirectoryResolver.resolve(
     context: context,
     path: options.modelAndDataset.modelsDirectoryOptions.modelsDir)
-  ModelZoo.isExternalUrlsPreferred = true
-  ModelZoo.externalUrls = [modelsDirectory]
+  ModelsDirectoryResolver.use(modelsDirectory)
 
   let modelInput = options.modelAndDataset.model ?? config.baseModel
   guard let modelInput else {
@@ -4814,6 +4836,7 @@ extension DrawThingsCLI {
       imageInput.image = imageInput.image.map(context.path)
       imageInput.initImage = imageInput.initImage.map(context.path)
       imageInput.inputImage = imageInput.inputImage.map(context.path)
+      imageInput.video = imageInput.video.map(context.path)
       imageInput.audio = imageInput.audio.map(context.path)
       output.output = output.output.map(context.path)
       imageInput.meridian = imageInput.meridian.map(context.path)
@@ -4864,8 +4887,7 @@ extension DrawThingsCLI {
       let modelsDirectory = try ModelsDirectoryResolver.resolve(
         context: context,
         path: modelResolution.modelsDirectoryOptions.modelsDir)
-      ModelZoo.isExternalUrlsPreferred = true
-      ModelZoo.externalUrls = [modelsDirectory]
+      ModelsDirectoryResolver.use(modelsDirectory)
       let writesOutputFile = output.output != nil
       let outputPath =
         output.output
@@ -4943,9 +4965,11 @@ extension DrawThingsCLI {
         : (canvas: nil, moodboard: Array(imageSizes.indices))
       let hasCanvas = canvasIndex != nil || imageInput.video != nil
       if imageInput.video != nil {
-        guard modelSpecification.version == .minimaxH3,
-          ImageGeneratorUtils.modifierForModel(
-            modelSpecification.file, LoRAs: configuration.loras.compactMap { $0.file }) == .ref2va
+        guard
+          ImageGeneratorUtils.isMiniMaxH3Ref2VA(
+            modelSpecification.version,
+            modifier: ImageGeneratorUtils.modifierForModel(
+              modelSpecification.file, LoRAs: configuration.loras.compactMap { $0.file }))
         else {
           throw ValidationError("--video requires a MiniMax H3 Ref2VA checkpoint.")
         }
@@ -5048,8 +5072,10 @@ extension DrawThingsCLI {
           throw ValidationError("--audio supports LongCat-Video-Avatar 1.5 and MiniMax H3 Ref2VA.")
         }
         if modelSpecification.version == .minimaxH3,
-          ImageGeneratorUtils.modifierForModel(
-            modelSpecification.file, LoRAs: configuration.loras.compactMap { $0.file }) != .ref2va
+          !ImageGeneratorUtils.isMiniMaxH3Ref2VA(
+            modelSpecification.version,
+            modifier: ImageGeneratorUtils.modifierForModel(
+              modelSpecification.file, LoRAs: configuration.loras.compactMap { $0.file }))
         {
           throw ValidationError("--audio requires a MiniMax H3 Ref2VA checkpoint.")
         }
@@ -5700,8 +5726,7 @@ extension DrawThingsCLI.Generate {
     let modelsDirectory = try ModelsDirectoryResolver.resolve(
       context: context,
       path: modelResolution.modelsDirectoryOptions.modelsDir)
-    ModelZoo.isExternalUrlsPreferred = true
-    ModelZoo.externalUrls = [modelsDirectory]
+    ModelsDirectoryResolver.use(modelsDirectory)
     guard let model = modelResolution.model else {
       printModelResolutionHelp(context: context, modelsDirectory: modelsDirectory)
       throw ValidationError("--model is required.")
@@ -5824,8 +5849,7 @@ extension DrawThingsCLI {
         let modelsDirectory = try ModelsDirectoryResolver.resolve(
           context: context,
           path: modelsDirectoryOptions.modelsDir)
-        ModelZoo.isExternalUrlsPreferred = true
-        ModelZoo.externalUrls = [modelsDirectory]
+        ModelsDirectoryResolver.use(modelsDirectory)
         context.print("Models directory: \(modelsDirectory.path)")
         printModelList(
           context: context, downloadedOnly: downloadedOnly, modelsDirectory: modelsDirectory,
@@ -5858,8 +5882,7 @@ extension DrawThingsCLI {
         let modelsDirectory = try ModelsDirectoryResolver.resolve(
           context: context,
           path: modelsDirectoryOptions.modelsDir)
-        ModelZoo.isExternalUrlsPreferred = true
-        ModelZoo.externalUrls = [modelsDirectory]
+        ModelsDirectoryResolver.use(modelsDirectory)
 
         guard let model else {
           printModelResolutionHelp(context: context, modelsDirectory: modelsDirectory)
@@ -5952,8 +5975,7 @@ extension DrawThingsCLI {
         let modelsDirectory = try ModelsDirectoryResolver.resolve(
           context: context,
           path: modelsDirectoryOptions.modelsDir)
-        ModelZoo.isExternalUrlsPreferred = true
-        ModelZoo.externalUrls = [modelsDirectory]
+        ModelsDirectoryResolver.use(modelsDirectory)
 
         let artifactURL = try resolvedLocalFileURL(artifact)
         let autoencoderURL = try resolvedOptionalLocalFileURL(autoencoder)
@@ -6452,54 +6474,12 @@ private func loadInputVideoTensor(
     throw DrawThingsCLIError.invalidInputImagePath(filePath)
   }
   #if canImport(AVFoundation) && canImport(CoreMedia) && canImport(CoreGraphics)
-    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: filePath)))
-    generator.appliesPreferredTrackTransform = true
-    generator.requestedTimeToleranceBefore = .zero
-    generator.requestedTimeToleranceAfter = .zero
+    let asset = AVURLAsset(url: URL(fileURLWithPath: filePath))
     guard
-      let bitmapContext = CGContext(
-        data: nil, width: imageWidth, height: imageHeight, bitsPerComponent: 8,
-        bytesPerRow: imageWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
-          | CGImageAlphaInfo.noneSkipLast.rawValue), let data = bitmapContext.data
-    else {
-      throw DrawThingsCLIError.invalidInputVideo(filePath)
-    }
-    bitmapContext.interpolationQuality = .high
-    let rgba = data.assumingMemoryBound(to: UInt8.self)
-    var tensor = Tensor<FloatType>(.CPU, .NHWC(numFrames, imageHeight, imageWidth, 3))
-    for frame in 0..<numFrames {
-      // A time past the end of the video has no image, which leaves the last frame in place.
-      if let image = try? generator.copyCGImage(
-        at: CMTime(seconds: Double(frame) / framesPerSecond, preferredTimescale: 6_000),
-        actualTime: nil)
-      {
-        var scaledWidth = imageWidth
-        var scaledHeight = imageHeight
-        if image.width * imageHeight > image.height * imageWidth {
-          scaledWidth = Int(
-            (Double(image.width) * Double(imageHeight) / Double(image.height)).rounded())
-        } else {
-          scaledHeight = Int(
-            (Double(image.height) * Double(imageWidth) / Double(image.width)).rounded())
-        }
-        bitmapContext.draw(
-          image,
-          in: CGRect(
-            x: (imageWidth - scaledWidth) / 2, y: (imageHeight - scaledHeight) / 2,
-            width: scaledWidth, height: scaledHeight))
-      } else if frame == 0 {
-        throw DrawThingsCLIError.invalidInputVideo(filePath)
-      }
-      for y in 0..<imageHeight {
-        for x in 0..<imageWidth {
-          for channel in 0..<3 {
-            tensor[frame, y, x, channel] = FloatType(
-              Float(rgba[(y * imageWidth + x) * 4 + channel]) / 127.5 - 1)
-          }
-        }
-      }
-    }
+      let tensor = ImageGeneratorUtils.videoTensor(
+        from: asset, imageWidth: imageWidth, imageHeight: imageHeight,
+        framesPerSecond: framesPerSecond, numFrames: numFrames)
+    else { throw DrawThingsCLIError.invalidInputVideo(filePath) }
     return tensor
   #else
     throw ValidationError("--video is not supported on this platform.")
