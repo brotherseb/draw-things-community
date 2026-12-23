@@ -735,6 +735,24 @@ struct GenerateExecutionOptions: ParsableArguments {
     ))
   var previewFile: String?
 
+  @Option(
+    name: .long,
+    help: ArgumentHelp(
+      "Generate this many outputs one after the other, with successive seeds.",
+      discussion:
+        "Local generation only. Each output is written as soon as it is done. Without --stamp, the files are numbered: label-0000.png, label-0001.png..."
+    ))
+  var batchCount: Int = 1
+
+  @Option(
+    name: .long,
+    help: ArgumentHelp(
+      "Memory for keeping model weights between the outputs of --batch-count, in GiB (a multiple of 8, 0 to disable).",
+      discussion:
+        "Default: half of the physical memory from 47 GiB, 0 below, where every output reads the weights again."
+    ))
+  var weightsCache: Int?
+
   @Flag(
     name: .long,
     help: ArgumentHelp(
@@ -4866,6 +4884,22 @@ extension DrawThingsCLI {
       if output.stamp && !writesOutputFile {
         throw ValidationError("--stamp needs --output: it renames the written file.")
       }
+      guard execution.batchCount >= 1 else {
+        throw ValidationError("--batch-count must be 1 or more, not \(execution.batchCount).")
+      }
+      if execution.batchCount > 1 {
+        guard !backend.isRemoteOrCloud else {
+          throw ValidationError("--batch-count supports only local generation.")
+        }
+        guard writesOutputFile else {
+          throw ValidationError("--batch-count needs --output.")
+        }
+      }
+      if let weightsCache = execution.weightsCache {
+        guard weightsCache >= 0, weightsCache <= 1_024, weightsCache % 8 == 0 else {
+          throw ValidationError("--weights-cache must be a multiple of 8, not \(weightsCache).")
+        }
+      }
       try TerminalImageRenderer.validateRequestedOutput(
         context: context, outputPath: outputPath, mode: terminalImageMode,
         protocolChoice: output.terminalImageProtocol,
@@ -5332,6 +5366,10 @@ extension DrawThingsCLI {
           "LTX decode tiles: depth \(imageInput.ltxDecodeDepth.map(String.init) ?? "default"), lookback \(imageInput.ltxDecodeLookback.map(String.init) ?? "default")"
         )
       }
+      if let weightsCache = execution.weightsCache {
+        // Read once, when the generator creates its weights cache.
+        DeviceCapability.maxTotalWeightsCacheSize = UInt64(weightsCache) * 1_024 * 1_024 * 1_024
+      }
       let runner = try LocalGenerationRunner(context: context)
       let livePreviewSession: TerminalImageRenderer.LivePreviewSession?
       if var previewFile = execution.previewFile, !execution.disablePreview {
@@ -5407,45 +5445,66 @@ extension DrawThingsCLI {
         hints.append((.pose, [(guide as AnyTensor, Float(1))]))
       }
       context.print("Models directory: \(modelsDirectory.path)")
-      let result = try runner.generate(
-        prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt,
-        configuration: configuration, outputPath: outputPath, inputImage: canvasImage,
-        videoFormat: output.videoFormat, hints: hints, fallbackAudio: fallbackAudio,
-        fileMapping: fileMapping,
-        livePreviewSession: livePreviewSession)
-      let renderedFinalImageInPlace =
-        livePreviewSession.flatMap { session in
-          result.outputPaths.first.flatMap { path in
-            try? session.renderFinalImage(path: path)
+      let baseConfiguration = configuration
+      for batchIndex in 0..<execution.batchCount {
+        try context.checkCancellation()
+        var configuration = baseConfiguration
+        var batchOutputPath = outputPath
+        if execution.batchCount > 1 {
+          var builder = GenerationConfigurationBuilder(from: baseConfiguration)
+          builder.seed = baseConfiguration.seed &+ UInt32(batchIndex)
+          configuration = builder.build()
+          if !output.stamp {
+            let url = URL(fileURLWithPath: outputPath)
+            let fileExtension = url.pathExtension.isEmpty ? "png" : url.pathExtension
+            batchOutputPath =
+              "\(url.deletingPathExtension().path)-\(String(format: "%04d", batchIndex)).\(fileExtension)"
           }
-        } ?? false
-      livePreviewSession?.finish()
-      defer {
-        if !writesOutputFile {
-          for path in result.outputPaths {
-            try? FileManager.default.removeItem(atPath: path)
-          }
+          context.print(
+            "Batch \(batchIndex + 1)/\(execution.batchCount): seed \(configuration.seed)")
         }
-      }
-      let writtenPaths =
-        writesOutputFile && output.stamp
-        ? stampedOutputPaths(
-          result.outputPaths, configuration: configuration,
-          totalDuration: result.timing.totalGenerationDuration,
+        let result = try runner.generate(
           prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt,
-          note: output.stampNote)
-        : result.outputPaths
-      if writesOutputFile {
-        for path in writtenPaths {
-          context.print("Wrote: \(path)")
+          configuration: configuration, outputPath: batchOutputPath, inputImage: canvasImage,
+          videoFormat: output.videoFormat, hints: hints, fallbackAudio: fallbackAudio,
+          fileMapping: fileMapping,
+          livePreviewSession: livePreviewSession)
+        let renderedFinalImageInPlace =
+          livePreviewSession.flatMap { session in
+            result.outputPaths.first.flatMap { path in
+              try? session.renderFinalImage(path: path)
+            }
+          } ?? false
+        if batchIndex == execution.batchCount - 1 {
+          livePreviewSession?.finish()
         }
+        defer {
+          if !writesOutputFile {
+            for path in result.outputPaths {
+              try? FileManager.default.removeItem(atPath: path)
+            }
+          }
+        }
+        let writtenPaths =
+          writesOutputFile && output.stamp
+          ? stampedOutputPaths(
+            result.outputPaths, configuration: configuration,
+            totalDuration: result.timing.totalGenerationDuration,
+            prompt: promptValues.prompt, negativePrompt: resolvedNegativePrompt,
+            note: output.stampNote)
+          : result.outputPaths
+        if writesOutputFile {
+          for path in writtenPaths {
+            context.print("Wrote: \(path)")
+          }
+        }
+        if !renderedFinalImageInPlace {
+          TerminalImageRenderer.renderGeneratedOutputsIfRequested(
+            context: context, writtenPaths, mode: terminalImageMode,
+            protocolChoice: output.terminalImageProtocol)
+        }
+        printGenerationTimingSummary(context: context, result.timing)
       }
-      if !renderedFinalImageInPlace {
-        TerminalImageRenderer.renderGeneratedOutputsIfRequested(
-          context: context, writtenPaths, mode: terminalImageMode,
-          protocolChoice: output.terminalImageProtocol)
-      }
-      printGenerationTimingSummary(context: context, result.timing)
     }
   }
 

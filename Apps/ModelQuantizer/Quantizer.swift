@@ -26,6 +26,16 @@ struct Quantizer: ParsableCommand {
   @Option(name: .shortAndLong, help: "The output file after conversion")
   var outputFile: String
 
+  @Flag(
+    name: .long,
+    help: "Write the large linear weights in 8-bit (q8p) instead of 6-bit (q6p) where the default is 6-bit.")
+  var eightBit = false
+
+  @Flag(
+    name: .long,
+    help: "Write the large linear weights in 8-bit S (i8x, int8 row-wise) instead of 6-bit (q6p) where the default is 6-bit.")
+  var i8x = false
+
   mutating func run() throws {
     // Convert string to ModelVersion enum
     guard let version = ModelVersion(rawValue: modelVersion) else {
@@ -220,7 +230,7 @@ struct Quantizer: ParsableCommand {
                   if shape.count == 4 {  // Convolution.
                     $0.write(key, tensor: fp16, codec: [.q8p, .ezm7])
                   } else {
-                    $0.write(key, tensor: fp16, codec: [.q6p, .ezm7])
+                    $0.write(key, tensor: fp16, codec: i8x ? .i8x : [eightBit ? .q8p : .q6p, .ezm7])
                   }
                 }
               } else {
